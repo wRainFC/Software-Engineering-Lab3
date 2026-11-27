@@ -1,16 +1,21 @@
 import {
   ArrowRight,
+  Coffee,
+  Flame,
   MapPin,
   Minus,
+  Phone,
   Plus,
   Search,
   ShoppingBag,
   SlidersHorizontal,
+  Soup,
   Store,
   Trash2,
+  Utensils,
   UtensilsCrossed,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {EmptyState, PageSkeleton} from '../components/EmptyState';
 import {StatusBadge} from '../components/StatusBadge';
 import {useDialog} from '../context/DialogContext';
@@ -37,6 +42,47 @@ const EMPTY_FILTER: BrowseFilter = {
   status: '',
 };
 
+function getCategoryVisual(category: string) {
+  if (/面|粉|汤|粥/.test(category)) {
+    return {
+      icon: Soup,
+      bg: 'bg-[#FFF0E6] text-[#B8411E] border-[#F6CDB8]',
+      accent: 'text-[#B8411E]',
+    };
+  }
+  if (/饮|茶|豆浆|咖啡|奶|汁/.test(category)) {
+    return {
+      icon: Coffee,
+      bg: 'bg-[#EEF6F0] text-[#1E6F43] border-[#C5E3CE]',
+      accent: 'text-[#1E6F43]',
+    };
+  }
+  if (/饭|盖|炒|烧|套餐/.test(category)) {
+    return {
+      icon: Flame,
+      bg: 'bg-[#FEF5E2] text-[#A15C07] border-[#F2D59B]',
+      accent: 'text-[#A15C07]',
+    };
+  }
+  return {
+    icon: Utensils,
+    bg: 'bg-parchment text-ink-secondary border-stone-line',
+    accent: 'text-ink-secondary',
+  };
+}
+
+function splitPrice(cents: number): {whole: string; frac: string} {
+  const fixed = (Number(cents) / 100).toFixed(2);
+  const [whole, frac] = fixed.split('.');
+  return {whole, frac};
+}
+
+interface SyncTask {
+  targetQty: number;
+  replace: boolean;
+  running: boolean;
+}
+
 export function BrowsePage({
   refreshSignal,
   onGo,
@@ -58,7 +104,11 @@ export function BrowsePage({
   const [applied, setApplied] = useState<BrowseFilter>(EMPTY_FILTER);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
-  const [busyDishId, setBusyDishId] = useState<number | null>(null);
+
+  // Per-dish coalescing queue for 0ms optimistic updates without UI flicker
+  const syncQueueRef = useRef<Map<number, SyncTask>>(new Map());
+  const cartRef = useRef<CartItem[]>([]);
+  cartRef.current = cart;
 
   const loadShopsAndCart = useCallback(async () => {
     const [shopRows, cartRows] = await Promise.all([
@@ -92,7 +142,6 @@ export function BrowsePage({
     }
   }, []);
 
-  // Load shops and cart on mount & manual refresh
   useEffect(() => {
     let active = true;
     onBusyChange?.(true);
@@ -111,7 +160,6 @@ export function BrowsePage({
     };
   }, [loadShopsAndCart, refreshSignal, notify, onBusyChange]);
 
-  // Load dishes whenever selectedShopId, applied filter, or refreshSignal changes
   useEffect(() => {
     if (!selectedShopId) return;
     let active = true;
@@ -146,38 +194,138 @@ export function BrowsePage({
   );
   const cartFee = cart[0]?.fee ?? 0;
 
-  const updateCartQty = async (dishId: number, nextQty: number) => {
-    if (busyDishId !== null) return;
-    const clamped = Math.max(0, Math.min(99, nextQty));
-    setBusyDishId(dishId);
-    try {
-      await api('/cart/' + dishId, 'POST', {quantity: clamped, replace: false});
-      const latestCart = await api<CartItem[]>('/cart');
-      setCart(latestCart);
-    } catch (err) {
-      if (err instanceof ApiError && err.data?.code === 'SWITCH_SHOP') {
-        const ok = await confirm({
-          title: '切换店铺将清空当前购物袋',
-          description: `您当前购物袋中已有「${cart[0]?.shop_name ?? '其他店铺'}」的菜品。单笔订单仅支持同一家店铺，是否清空并加入该菜品？`,
-          confirmLabel: '清空并加入',
-          danger: true,
-        });
-        if (ok) {
+  const flushDishSync = useCallback(
+    async (dishId: number) => {
+      const queue = syncQueueRef.current;
+      const task = queue.get(dishId);
+      if (!task || task.running) return;
+      task.running = true;
+
+      try {
+        while (true) {
+          const qtyToSend = task.targetQty;
+          const replaceToSend = task.replace;
+          task.replace = false;
+
           try {
-            await api('/cart/' + dishId, 'POST', {quantity: clamped, replace: true});
-            const latestCart = await api<CartItem[]>('/cart');
-            setCart(latestCart);
-            notify('已切换店铺并更新购物袋', 'success');
-          } catch (e2) {
-            notify(e2 instanceof Error ? e2.message : '加入购物袋失败', 'error');
+            await api('/cart/' + dishId, 'POST', {quantity: qtyToSend, replace: replaceToSend});
+          } catch (err) {
+            if (err instanceof ApiError && err.data?.code === 'SWITCH_SHOP') {
+              const ok = await confirm({
+                title: '切换店铺将清空当前购物袋',
+                description: '单笔订单仅支持同一家店铺，是否清空原购物袋并加入该菜品？',
+                confirmLabel: '清空并加入',
+                danger: true,
+              });
+              if (ok) {
+                await api('/cart/' + dishId, 'POST', {quantity: qtyToSend, replace: true});
+                const authoritative = await api<CartItem[]>('/cart');
+                setCart(authoritative);
+                notify('已切换店铺并更新购物袋', 'success');
+              } else {
+                const authoritative = await api<CartItem[]>('/cart');
+                setCart(authoritative);
+              }
+              break;
+            }
+            notify(err instanceof Error ? err.message : '更新购物袋失败', 'error');
+            const authoritative = await api<CartItem[]>('/cart');
+            setCart(authoritative);
+            break;
+          }
+
+          // If no newer target arrived during the network call, sync is complete.
+          if (task.targetQty === qtyToSend && !task.replace) {
+            break;
           }
         }
-      } else {
-        notify(err instanceof Error ? err.message : '更新购物袋失败', 'error');
+      } finally {
+        queue.delete(dishId);
       }
-    } finally {
-      setBusyDishId(null);
+    },
+    [confirm, notify],
+  );
+
+  const applyOptimisticCart = useCallback(
+    (
+      dish: {
+        id: number;
+        shop_id: number;
+        name: string;
+        price: number;
+        stock: number;
+        shelf: boolean | number;
+        fee: number;
+        shop_name: string;
+        shop_status: Shop['status'];
+        areas?: string;
+      },
+      nextQty: number,
+      replace: boolean,
+    ) => {
+      const clamped = Math.max(0, Math.min(99, nextQty));
+      setCart((prev) => {
+        const base = replace ? [] : prev;
+        if (clamped === 0) {
+          return base.filter((i) => i.id !== dish.id);
+        }
+        const exists = base.find((i) => i.id === dish.id);
+        if (exists) {
+          return base.map((i) => (i.id === dish.id ? {...i, quantity: clamped} : i));
+        }
+        const shopAreas =
+          dish.areas ?? shops.find((s) => s.id === dish.shop_id)?.areas ?? currentShop?.areas ?? '';
+        return [
+          ...base,
+          {
+            id: dish.id,
+            shop_id: dish.shop_id,
+            name: dish.name,
+            price: dish.price,
+            stock: dish.stock,
+            shelf: dish.shelf,
+            fee: dish.fee,
+            shop_name: dish.shop_name,
+            areas: shopAreas,
+            shop_status: dish.shop_status,
+            quantity: clamped,
+          },
+        ];
+      });
+
+      const queue = syncQueueRef.current;
+      const existingTask = queue.get(dish.id);
+      if (existingTask) {
+        existingTask.targetQty = clamped;
+        if (replace) existingTask.replace = true;
+      } else {
+        queue.set(dish.id, {targetQty: clamped, replace, running: false});
+      }
+      void flushDishSync(dish.id);
+    },
+    [shops, currentShop?.areas, flushDishSync],
+  );
+
+  const handleDishQtyChange = async (dish: Dish | CartItem, nextQty: number) => {
+    const clamped = Math.max(0, Math.min(99, nextQty));
+    const currentCart = cartRef.current;
+    const isForeignShop =
+      clamped > 0 && currentCart.length > 0 && currentCart[0].shop_id !== dish.shop_id;
+
+    if (isForeignShop) {
+      const ok = await confirm({
+        title: '切换店铺将清空当前购物袋',
+        description: `当前购物袋已有「${currentCart[0].shop_name}」的菜品。单笔订单仅支持同一家店铺，是否清空并加入「${dish.name}」？`,
+        confirmLabel: '清空并加入',
+        danger: true,
+      });
+      if (!ok) return;
+      applyOptimisticCart(dish, clamped, true);
+      notify('已切换店铺并更新购物袋', 'success');
+      return;
     }
+
+    applyOptimisticCart(dish, clamped, false);
   };
 
   const applyFilter = (e?: FormEvent) => {
@@ -205,8 +353,8 @@ export function BrowsePage({
   };
 
   const selectShop = (id: number) => {
+    if (id === selectedShopId) return;
     setSelectedShopId(id);
-    setAllCategories([]);
     setDraft(EMPTY_FILTER);
     setApplied(EMPTY_FILTER);
   };
@@ -224,155 +372,123 @@ export function BrowsePage({
   }
 
   const hasActiveFilter = Object.values(applied).some(Boolean);
+  const areas = splitAreas(currentShop.areas);
 
   return (
-    <div className="space-y-6 pb-20 xl:pb-4">
-      {/* Shop Switcher Strip */}
-      <section>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            精选门店 ({shops.length})
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    <div className="space-y-5 pb-20 xl:pb-4">
+      {/* Compact Store Switcher Tabs (No duplicate cards!) */}
+      {shops.length > 1 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
           {shops.map((shop) => {
             const active = shop.id === currentShop.id;
-            const areas = splitAreas(shop.areas);
+            const dot =
+              shop.status === 'OPEN'
+                ? 'bg-sage'
+                : shop.status === 'PAUSED'
+                  ? 'bg-amberwarm'
+                  : 'bg-crimson';
             return (
               <button
                 key={shop.id}
                 type="button"
                 onClick={() => selectShop(shop.id)}
-                className={`text-left rounded-2xl p-4 border transition-all ${
+                className={`shrink-0 inline-flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-sm border transition-all ${
                   active
-                    ? 'bg-white border-brand shadow-card ring-1 ring-brand/20'
-                    : 'bg-ivory/80 border-stone-line hover:bg-white hover:border-stone-hover'
+                    ? 'bg-ink text-white border-ink shadow-card'
+                    : 'bg-white text-ink-secondary border-stone-line hover:border-stone-hover hover:text-ink'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-ink truncate">{shop.name}</span>
-                    </div>
-                    <div className="mt-1 flex items-center gap-2 text-xs text-ink-secondary tabular">
-                      <span>配送费 {formatMoney(shop.fee)}</span>
-                      <span className="text-stone-hover">·</span>
-                      <span className="truncate">{shop.phone}</span>
-                    </div>
-                  </div>
-                  <StatusBadge code={shop.status} />
-                </div>
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {areas.map((area) => (
-                    <span
-                      key={area}
-                      className="inline-flex items-center gap-1 rounded-md bg-parchment px-2 py-0.5 text-[11px] text-ink-secondary"
-                    >
-                      <MapPin className="w-2.5 h-2.5 text-ink-muted" />
-                      {area}
-                    </span>
-                  ))}
-                </div>
+                <span className={`w-2 h-2 rounded-full ${dot}`} />
+                <span className="font-medium">{shop.name}</span>
+                <span
+                  className={`text-xs tabular ${active ? 'text-white/75' : 'text-ink-muted'}`}
+                >
+                  配送 {formatMoney(shop.fee)}
+                </span>
               </button>
             );
           })}
         </div>
-      </section>
+      )}
 
       {/* Main Content + Sticky Cart Sidebar */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_330px] gap-6 items-start">
-        <div className="space-y-4 min-w-0">
-          {/* Shop Banner & Filter Controls */}
-          <div className="editorial-card p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h2 className="font-serif text-xl font-bold text-ink">{currentShop.name}</h2>
-                  <StatusBadge code={currentShop.status} />
-                </div>
-                <p className="text-xs text-ink-secondary mt-1">
-                  服务区域：{splitAreas(currentShop.areas).join('、') || '—'} · 固定配送费{' '}
-                  <span className="tabular font-medium text-ink">{formatMoney(currentShop.fee)}</span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((v) => !v)}
-                className={`btn-secondary btn-sm ${showAdvanced ? 'border-brand text-brand-deep bg-brand-soft/40' : ''}`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>高级筛选</span>
-              </button>
-            </div>
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-6 items-start">
+        <div className="space-y-5 min-w-0">
+          {/* Unified Store Hero + Search & Category Strip */}
+          <section className="editorial-card overflow-hidden">
+            <div className="p-5 sm:p-6 bg-gradient-to-br from-[#FFF7F0] via-white to-white border-b border-stone-subtle">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-2 min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="font-serif text-2xl font-bold text-ink tracking-tight">
+                      {currentShop.name}
+                    </h2>
+                    <StatusBadge code={currentShop.status} />
+                  </div>
 
-            {/* Search + Category Quick Pills */}
-            <form onSubmit={applyFilter} className="space-y-3">
-              <div className="flex flex-wrap gap-2">
-                <div className="relative flex-1 min-w-[200px]">
-                  <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    className="editorial-input pl-9"
-                    placeholder="搜索菜品名称…"
-                    value={draft.keyword}
-                    onChange={(e) => setDraft((d) => ({...d, keyword: e.target.value}))}
-                  />
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
+                    <span className="inline-flex items-center gap-1 tabular">
+                      配送费 <strong className="text-ink font-semibold">{formatMoney(currentShop.fee)}</strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1 tabular">
+                      <Phone className="w-3.5 h-3.5 text-ink-muted" />
+                      {currentShop.phone}
+                    </span>
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      {areas.map((area) => (
+                        <span
+                          key={area}
+                          className="inline-flex items-center gap-1 rounded-md bg-parchment/90 px-2 py-0.5 text-[11px] text-ink-secondary"
+                        >
+                          <MapPin className="w-2.5 h-2.5 text-brand" />
+                          {area}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-                <button type="submit" className="btn-primary">
-                  搜索
-                </button>
-                {hasActiveFilter && (
-                  <button type="button" onClick={resetFilters} className="btn-ghost">
-                    重置
-                  </button>
-                )}
-              </div>
 
-              {allCategories.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                {/* Search Input + Advanced Filter Toggle */}
+                <form
+                  onSubmit={applyFilter}
+                  className="flex items-center gap-2 w-full md:w-auto shrink-0"
+                >
+                  <div className="relative flex-1 md:w-56">
+                    <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      className="editorial-input h-9 pl-9 text-sm"
+                      placeholder="搜本店菜品…"
+                      value={draft.keyword}
+                      onChange={(e) => setDraft((d) => ({...d, keyword: e.target.value}))}
+                    />
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = {...draft, category: ''};
-                      setDraft(next);
-                      setApplied(next);
-                    }}
-                    className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
-                      applied.category === ''
-                        ? 'bg-ink text-white border-ink'
-                        : 'bg-canvas text-ink-secondary border-stone-line hover:border-stone-hover'
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className={`btn-secondary h-9 px-3 ${
+                      showAdvanced ? 'border-brand text-brand-deep bg-brand-soft/40' : ''
                     }`}
+                    title="更多筛选"
                   >
-                    全部菜品
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline text-xs">筛选</span>
                   </button>
-                  {allCategories.map((cat) => {
-                    const on = applied.category === cat;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => {
-                          const next = {...draft, category: on ? '' : cat};
-                          setDraft(next);
-                          setApplied(next);
-                        }}
-                        className={`rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
-                          on
-                            ? 'bg-brand text-white border-brand'
-                            : 'bg-canvas text-ink-secondary border-stone-line hover:border-stone-hover'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                  <button type="submit" className="btn-primary h-9 px-3.5 text-xs">
+                    搜索
+                  </button>
+                </form>
+              </div>
 
               {showAdvanced && (
-                <div className="pt-3 border-t border-stone-subtle grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
+                <form
+                  onSubmit={applyFilter}
+                  className="mt-4 pt-4 border-t border-stone-subtle grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 items-end"
+                >
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">分类名称</label>
+                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                      分类名称
+                    </label>
                     <input
                       type="text"
                       className="editorial-input h-9 text-xs"
@@ -382,7 +498,9 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">最低价（元）</label>
+                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                      最低价（元）
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -393,7 +511,9 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">最高价（元）</label>
+                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                      最高价（元）
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -404,7 +524,9 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">营业状态</label>
+                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                      营业状态
+                    </label>
                     <select
                       className="editorial-input h-9 text-xs"
                       value={draft.status}
@@ -417,7 +539,9 @@ export function BrowsePage({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">可售状态</label>
+                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                      可售状态
+                    </label>
                     <select
                       className="editorial-input h-9 text-xs"
                       value={draft.sellable}
@@ -428,10 +552,61 @@ export function BrowsePage({
                       <option value="false">不可售</option>
                     </select>
                   </div>
-                </div>
+                </form>
               )}
-            </form>
-          </div>
+            </div>
+
+            {/* Category Pills Bar */}
+            <div className="px-5 py-3 bg-canvas/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = {...draft, category: ''};
+                    setDraft(next);
+                    setApplied(next);
+                  }}
+                  className={`rounded-full px-3.5 py-1 text-xs font-medium transition-colors ${
+                    applied.category === ''
+                      ? 'bg-brand text-white shadow-sm'
+                      : 'bg-white text-ink-secondary border border-stone-line hover:border-stone-hover hover:text-ink'
+                  }`}
+                >
+                  全部菜品
+                </button>
+                {allCategories.map((cat) => {
+                  const on = applied.category === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        const next = {...draft, category: on ? '' : cat};
+                        setDraft(next);
+                        setApplied(next);
+                      }}
+                      className={`rounded-full px-3.5 py-1 text-xs font-medium transition-colors ${
+                        on
+                          ? 'bg-brand text-white shadow-sm'
+                          : 'bg-white text-ink-secondary border border-stone-line hover:border-stone-hover hover:text-ink'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="text-xs text-brand hover:text-brand-hover font-medium"
+                >
+                  清空筛选
+                </button>
+              )}
+            </div>
+          </section>
 
           {/* Dish Grid */}
           {dishes.length === 0 ? (
@@ -453,85 +628,97 @@ export function BrowsePage({
                 const sellable = asBool(d.sellable);
                 const inCart = cartMap.get(d.id);
                 const qty = inCart?.quantity ?? 0;
-                const busy = busyDishId === d.id;
                 const lowStock = d.stock > 0 && d.stock <= 5;
+                const vis = getCategoryVisual(d.category);
+                const CatIcon = vis.icon;
+                const {whole, frac} = splitPrice(d.price);
 
                 return (
                   <article
                     key={d.id}
-                    className={`editorial-card p-4 flex flex-col justify-between gap-4 transition-all ${
-                      sellable ? 'hover:border-stone-hover hover:shadow-lift' : 'opacity-75 bg-ivory'
+                    className={`editorial-card p-4 sm:p-5 flex flex-col justify-between gap-4 transition-shadow duration-200 ${
+                      sellable
+                        ? 'hover:border-stone-hover hover:shadow-lift'
+                        : 'opacity-70 bg-ivory'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <span className="inline-block rounded-md bg-parchment px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
-                          {d.category}
-                        </span>
-                        <h3 className="mt-2 text-base font-semibold text-ink leading-snug">
+                    <div className="flex items-start gap-3.5">
+                      <div
+                        className={`w-14 h-14 rounded-2xl border flex flex-col items-center justify-center shrink-0 ${vis.bg}`}
+                      >
+                        <CatIcon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`text-[11px] font-medium ${vis.accent}`}>
+                            {d.category}
+                          </span>
+                          <span className="text-stone-hover">·</span>
+                          <span className="text-[11px] text-ink-muted tabular">
+                            {d.stock === 0 ? (
+                              <span className="text-crimson font-medium">已售罄</span>
+                            ) : !asBool(d.shelf) ? (
+                              <span>暂已下架</span>
+                            ) : lowStock ? (
+                              <span className="text-amberwarm font-medium">仅剩 {d.stock} 份</span>
+                            ) : (
+                              <span>余 {d.stock} 份</span>
+                            )}
+                          </span>
+                        </div>
+                        <h3 className="mt-1 text-base font-semibold text-ink leading-snug">
                           {d.name}
                         </h3>
-                        <p className="mt-1 text-xs text-ink-muted tabular">
-                          {d.stock === 0 ? (
-                            <span className="text-crimson font-medium">已售罄</span>
-                          ) : !asBool(d.shelf) ? (
-                            <span className="text-ink-muted">暂已下架</span>
-                          ) : lowStock ? (
-                            <span className="text-amberwarm font-medium">仅剩 {d.stock} 份</span>
-                          ) : (
-                            <span>库存 {d.stock} 份</span>
-                          )}
-                        </p>
-                      </div>
-                      <div className="w-11 h-11 rounded-2xl bg-brand-soft/70 border border-brand-border/50 text-brand flex items-center justify-center shrink-0">
-                        <UtensilsCrossed className="w-4 h-4" />
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between pt-3 border-t border-stone-subtle">
-                      <div className="text-lg font-bold text-ink tabular">
-                        {formatMoney(d.price)}
+                    <div className="flex items-center justify-between pt-3 border-t border-stone-subtle h-11">
+                      <div className="flex items-baseline tabular text-ink">
+                        <span className="text-xs font-semibold text-brand-deep mr-0.5">¥</span>
+                        <span className="text-xl font-bold tracking-tight">{whole}</span>
+                        <span className="text-xs font-medium text-ink-muted">.{frac}</span>
                       </div>
 
-                      {!sellable ? (
-                        <span className="text-xs font-medium text-ink-muted px-2.5 py-1 rounded-lg bg-parchment">
-                          暂不可售
-                        </span>
-                      ) : qty > 0 ? (
-                        <div className="inline-flex items-center gap-1 rounded-xl border border-brand-border bg-brand-soft/50 p-0.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => updateCartQty(d.id, qty - 1)}
-                            className="w-7 h-7 rounded-lg bg-white text-brand-deep hover:bg-brand-soft flex items-center justify-center transition-colors disabled:opacity-40"
-                            aria-label="减少一份"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="w-7 text-center text-sm font-semibold text-brand-deep tabular">
-                            {qty}
+                      {/* Fixed-height action slot prevents layout shift and button flicker */}
+                      <div className="h-9 flex items-center">
+                        {!sellable ? (
+                          <span className="text-xs font-medium text-ink-muted px-3 py-1.5 rounded-xl bg-parchment">
+                            暂不可售
                           </span>
+                        ) : qty > 0 ? (
+                          <div className="inline-flex items-center h-9 rounded-xl border border-brand-border bg-brand-soft/45 px-1 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDishQtyChange(d, qty - 1)}
+                              className="w-7 h-7 rounded-lg bg-white text-brand-deep hover:bg-brand-soft active:scale-95 flex items-center justify-center transition-transform"
+                              aria-label="减少一份"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-7 text-center text-sm font-semibold text-brand-deep tabular select-none">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={qty >= Math.min(99, d.stock)}
+                              onClick={() => handleDishQtyChange(d, qty + 1)}
+                              className="w-7 h-7 rounded-lg bg-brand text-white hover:bg-brand-hover active:scale-95 flex items-center justify-center transition-transform disabled:opacity-35"
+                              aria-label="增加一份"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            disabled={busy || qty >= Math.min(99, d.stock)}
-                            onClick={() => updateCartQty(d.id, qty + 1)}
-                            className="w-7 h-7 rounded-lg bg-brand text-white hover:bg-brand-hover flex items-center justify-center transition-colors disabled:opacity-40"
-                            aria-label="增加一份"
+                            onClick={() => handleDishQtyChange(d, 1)}
+                            className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold bg-brand-soft text-brand-deep border border-brand-border/80 hover:bg-[#FADFD4] active:scale-95 transition-all"
                           >
                             <Plus className="w-3.5 h-3.5" />
+                            <span>加入</span>
                           </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => updateCartQty(d.id, 1)}
-                          className="btn-soft btn-sm"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>加入购物袋</span>
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </article>
                 );
@@ -540,77 +727,76 @@ export function BrowsePage({
           )}
         </div>
 
-        {/* Desktop Sticky Cart Panel */}
+        {/* Desktop Sticky Shopping Bag */}
         <aside className="hidden xl:block sticky top-24">
           <div className="editorial-card overflow-hidden">
-            <div className="px-5 py-4 bg-parchment/70 border-b border-stone-line flex items-center justify-between">
+            <div className="px-5 py-4 bg-parchment/60 border-b border-stone-line flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShoppingBag className="w-4 h-4 text-brand" />
                 <h3 className="text-sm font-semibold text-ink">单店购物袋</h3>
               </div>
               {cartCount > 0 && (
-                <span className="rounded-full bg-brand text-white text-xs font-semibold px-2 py-0.5 tabular">
-                  {cartCount} 件
+                <span className="rounded-full bg-brand text-white text-xs font-semibold px-2.5 py-0.5 tabular">
+                  {cartCount} 份
                 </span>
               )}
             </div>
 
             {cart.length === 0 ? (
-              <div className="p-6 text-center">
-                <p className="text-sm text-ink-secondary">购物袋还是空的</p>
-                <p className="text-xs text-ink-muted mt-1">点击菜品卡片加入购物袋</p>
+              <div className="px-6 py-10 text-center">
+                <div className="w-11 h-11 rounded-2xl bg-parchment text-ink-muted mx-auto flex items-center justify-center mb-3">
+                  <ShoppingBag className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-medium text-ink">购物袋还是空的</p>
+                <p className="text-xs text-ink-muted mt-1">点击左侧菜品「+ 加入」即可点餐</p>
               </div>
             ) : (
               <div className="p-5 space-y-4">
-                <div className="text-xs text-ink-muted flex items-center justify-between">
-                  <span>店铺</span>
-                  <span className="font-medium text-ink">{cart[0].shop_name}</span>
+                <div className="flex items-center justify-between text-xs pb-2 border-b border-dashed border-stone-line">
+                  <span className="text-ink-muted">已选店铺</span>
+                  <span className="font-semibold text-ink">{cart[0].shop_name}</span>
                 </div>
 
-                <ul className="divide-y divide-stone-subtle max-h-[300px] overflow-y-auto -mx-1 px-1">
-                  {cart.map((item) => {
-                    const busy = busyDishId === item.id;
-                    return (
-                      <li key={item.id} className="py-2.5 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-ink truncate">{item.name}</div>
-                          <div className="text-xs text-ink-muted tabular">
-                            {formatMoney(item.price)} × {item.quantity}
-                          </div>
+                <ul className="divide-y divide-stone-subtle max-h-[320px] overflow-y-auto -mx-1 px-1">
+                  {cart.map((item) => (
+                    <li key={item.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-ink truncate">{item.name}</div>
+                        <div className="text-xs text-ink-muted tabular">
+                          {formatMoney(item.price)} × {item.quantity}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => updateCartQty(item.id, item.quantity - 1)}
-                            className="w-6 h-6 rounded-md border border-stone-line hover:bg-parchment flex items-center justify-center text-ink-secondary"
-                            aria-label="减少"
-                          >
-                            {item.quantity === 1 ? (
-                              <Trash2 className="w-3 h-3 text-crimson" />
-                            ) : (
-                              <Minus className="w-3 h-3" />
-                            )}
-                          </button>
-                          <span className="w-5 text-center text-xs font-semibold tabular">
-                            {item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busy || item.quantity >= Math.min(99, item.stock)}
-                            onClick={() => updateCartQty(item.id, item.quantity + 1)}
-                            className="w-6 h-6 rounded-md border border-stone-line hover:bg-parchment flex items-center justify-center text-ink-secondary"
-                            aria-label="增加"
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDishQtyChange(item, item.quantity - 1)}
+                          className="w-7 h-7 rounded-lg border border-stone-line hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform"
+                          aria-label="减少"
+                        >
+                          {item.quantity === 1 ? (
+                            <Trash2 className="w-3.5 h-3.5 text-crimson" />
+                          ) : (
+                            <Minus className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <span className="w-6 text-center text-xs font-semibold tabular select-none">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={item.quantity >= Math.min(99, item.stock)}
+                          onClick={() => handleDishQtyChange(item, item.quantity + 1)}
+                          className="w-7 h-7 rounded-lg border border-stone-line hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform disabled:opacity-35"
+                          aria-label="增加"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
 
-                <div className="pt-3 border-t border-stone-subtle space-y-1.5 text-xs">
+                <div className="pt-3 border-t border-dashed border-stone-line space-y-1.5 text-xs">
                   <div className="flex justify-between text-ink-secondary">
                     <span>商品小计</span>
                     <span className="tabular">{formatMoney(cartSubtotal)}</span>
@@ -619,9 +805,9 @@ export function BrowsePage({
                     <span>预计配送费</span>
                     <span className="tabular">{formatMoney(cartFee)}</span>
                   </div>
-                  <div className="flex justify-between text-sm font-bold text-ink pt-1.5">
+                  <div className="flex justify-between items-baseline text-sm font-bold text-ink pt-2">
                     <span>预计合计</span>
-                    <span className="tabular text-brand-deep">
+                    <span className="text-lg tabular text-brand-deep">
                       {formatMoney(cartSubtotal + cartFee)}
                     </span>
                   </div>
@@ -658,7 +844,9 @@ export function BrowsePage({
                 {cart.length ? formatMoney(cartSubtotal + cartFee) : '购物袋为空'}
               </div>
               <div className="text-[11px] text-white/70 truncate">
-                {cart.length ? `${cart[0].shop_name} · 含配送费 ${formatMoney(cartFee)}` : '挑选心仪菜品'}
+                {cart.length
+                  ? `${cart[0].shop_name} · 含配送费 ${formatMoney(cartFee)}`
+                  : '挑选心仪菜品'}
               </div>
             </div>
           </div>

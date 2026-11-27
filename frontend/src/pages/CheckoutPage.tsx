@@ -10,7 +10,7 @@ import {
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
 import {EmptyState, PageSkeleton} from '../components/EmptyState';
 import {useAuth} from '../context/AuthContext';
 import {Modal, useDialog} from '../context/DialogContext';
@@ -31,6 +31,11 @@ import type {
   RequotePayload,
   SimilarOrder,
 } from '../types/api';
+
+interface SyncTask {
+  targetQty: number;
+  running: boolean;
+}
 
 export function CheckoutPage({
   refreshSignal,
@@ -53,8 +58,9 @@ export function CheckoutPage({
     actor ? readPendingCheckout(actor.id) : null,
   );
   const [initialLoading, setInitialLoading] = useState(true);
-  const [busyItemId, setBusyItemId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const syncQueueRef = useRef<Map<number, SyncTask>>(new Map());
 
   // Address editor modal state
   const [editingAddr, setEditingAddr] = useState<Partial<Address> | null>(null);
@@ -77,7 +83,6 @@ export function CheckoutPage({
     setSimilar(similarRows);
     setSelectedAddressId((prev) => {
       if (prev && addrRows.some((a) => a.id === prev)) return prev;
-      // Prefer an address that covers the current shop's areas
       const areas = cartRows[0]?.areas;
       const covered = areas ? addrRows.find((a) => shopCoversRegion(areas, a.region)) : undefined;
       return covered?.id ?? addrRows[0]?.id ?? null;
@@ -132,17 +137,52 @@ export function CheckoutPage({
     return null;
   }, [pendingCmd, cart.length, hasInvalidItem, selectedAddress, addressCovered]);
 
-  const updateCartItem = async (dishId: number, qty: number) => {
-    if (busyItemId !== null) return;
-    setBusyItemId(dishId);
-    try {
-      await api('/cart/' + dishId, 'POST', {quantity: Math.max(0, Math.min(99, qty)), replace: false});
-      await loadData();
-    } catch (e) {
-      notify(e instanceof Error ? e.message : '更新购物车失败', 'error');
-    } finally {
-      setBusyItemId(null);
+  const flushCartSync = useCallback(
+    async (dishId: number) => {
+      const queue = syncQueueRef.current;
+      const task = queue.get(dishId);
+      if (!task || task.running) return;
+      task.running = true;
+
+      try {
+        while (true) {
+          const qtyToSend = task.targetQty;
+          try {
+            await api('/cart/' + dishId, 'POST', {quantity: qtyToSend, replace: false});
+          } catch (err) {
+            notify(err instanceof Error ? err.message : '更新购物车失败', 'error');
+            const authoritative = await api<CartItem[]>('/cart');
+            setCart(authoritative);
+            break;
+          }
+          if (task.targetQty === qtyToSend) break;
+        }
+        // Refresh similar-order detection silently after sync completes
+        api<SimilarOrder[]>('/cart/similar')
+          .then(setSimilar)
+          .catch(() => {});
+      } finally {
+        queue.delete(dishId);
+      }
+    },
+    [notify],
+  );
+
+  const updateCartItem = (dishId: number, qty: number) => {
+    const clamped = Math.max(0, Math.min(99, qty));
+    setCart((prev) =>
+      clamped === 0
+        ? prev.filter((i) => i.id !== dishId)
+        : prev.map((i) => (i.id === dishId ? {...i, quantity: clamped} : i)),
+    );
+    const queue = syncQueueRef.current;
+    const existing = queue.get(dishId);
+    if (existing) {
+      existing.targetQty = clamped;
+    } else {
+      queue.set(dishId, {targetQty: clamped, running: false});
     }
+    void flushCartSync(dishId);
   };
 
   const openAddrModal = (addr?: Address) => {
@@ -330,11 +370,7 @@ export function CheckoutPage({
                   <p className="text-xs text-ink-secondary mt-0.5">{cart[0].shop_name}</p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => onGo('browse')}
-                className="btn-ghost btn-sm"
-              >
+              <button type="button" onClick={() => onGo('browse')} className="btn-ghost btn-sm">
                 继续点餐
               </button>
             </div>
@@ -345,7 +381,11 @@ export function CheckoutPage({
                 title="购物袋为空"
                 description="去门店挑选想吃的菜品吧。"
                 action={
-                  <button type="button" onClick={() => onGo('browse')} className="btn-primary btn-sm">
+                  <button
+                    type="button"
+                    onClick={() => onGo('browse')}
+                    className="btn-primary btn-sm"
+                  >
                     去选店点餐
                   </button>
                 }
@@ -357,7 +397,6 @@ export function CheckoutPage({
                     !asBool(item.shelf) ||
                     item.stock < item.quantity ||
                     item.shop_status !== 'OPEN';
-                  const busy = busyItemId === item.id;
                   return (
                     <li
                       key={item.id}
@@ -382,21 +421,21 @@ export function CheckoutPage({
                         <div className="inline-flex items-center gap-1 rounded-xl border border-stone-line bg-canvas p-0.5">
                           <button
                             type="button"
-                            disabled={busy || item.quantity <= 1}
+                            disabled={item.quantity <= 1}
                             onClick={() => updateCartItem(item.id, item.quantity - 1)}
-                            className="w-7 h-7 rounded-lg bg-white hover:bg-parchment flex items-center justify-center text-ink-secondary disabled:opacity-40"
+                            className="w-7 h-7 rounded-lg bg-white hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform disabled:opacity-35"
                             aria-label="减少份数"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="w-7 text-center text-sm font-semibold tabular">
+                          <span className="w-7 text-center text-sm font-semibold tabular select-none">
                             {item.quantity}
                           </span>
                           <button
                             type="button"
-                            disabled={busy || item.quantity >= Math.min(99, item.stock)}
+                            disabled={item.quantity >= Math.min(99, item.stock)}
                             onClick={() => updateCartItem(item.id, item.quantity + 1)}
-                            className="w-7 h-7 rounded-lg bg-white hover:bg-parchment flex items-center justify-center text-ink-secondary disabled:opacity-40"
+                            className="w-7 h-7 rounded-lg bg-white hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform disabled:opacity-35"
                             aria-label="增加份数"
                           >
                             <Plus className="w-3.5 h-3.5" />
@@ -404,7 +443,6 @@ export function CheckoutPage({
                         </div>
                         <button
                           type="button"
-                          disabled={busy}
                           onClick={() => updateCartItem(item.id, 0)}
                           className="btn-ghost btn-sm text-ink-muted hover:text-crimson px-2"
                           aria-label="移除菜品"
@@ -425,9 +463,7 @@ export function CheckoutPage({
               <div>
                 <h2 className="text-base font-semibold text-ink">收货地址</h2>
                 <p className="text-xs text-ink-muted mt-0.5">
-                  {cart.length > 0
-                    ? `当前店铺服务区：${currentAreas}`
-                    : '管理您的常用收货地址'}
+                  {cart.length > 0 ? `当前店铺服务区：${currentAreas}` : '管理您的常用收货地址'}
                 </p>
               </div>
               <button type="button" onClick={() => openAddrModal()} className="btn-soft btn-sm">
@@ -467,9 +503,7 @@ export function CheckoutPage({
                       <div>
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-1.5 font-medium text-sm text-ink">
-                            {selected && (
-                              <CheckCircle2 className="w-4 h-4 text-brand shrink-0" />
-                            )}
+                            {selected && <CheckCircle2 className="w-4 h-4 text-brand shrink-0" />}
                             <span>{addr.contact}</span>
                             <span className="text-ink-muted font-normal tabular">{addr.phone}</span>
                           </div>
@@ -532,7 +566,8 @@ export function CheckoutPage({
               <div className="rounded-xl bg-canvas border border-stone-subtle p-3 text-xs space-y-1">
                 <div className="text-ink-muted">配送至</div>
                 <div className="font-medium text-ink">
-                  {selectedAddress.contact} · <span className="tabular">{selectedAddress.phone}</span>
+                  {selectedAddress.contact} ·{' '}
+                  <span className="tabular">{selectedAddress.phone}</span>
                 </div>
                 <div className="text-ink-secondary">
                   {selectedAddress.region} {selectedAddress.detail}

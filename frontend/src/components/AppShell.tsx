@@ -54,7 +54,7 @@ export function AppShell({
 
   const navContent = (
     <div className="flex flex-col h-full">
-      <div className="px-4 pt-5 pb-4">
+      <div className="px-4 pt-5 pb-4 border-b border-stone-line/70">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-brand text-white flex items-center justify-center font-serif text-lg font-bold shadow-sm">
             速
@@ -63,10 +63,12 @@ export function AppShell({
             <div className="font-serif text-base font-bold tracking-tight text-ink leading-tight">
               速达外卖
             </div>
-            <div className="text-[11px] text-ink-muted tracking-wide">点餐与履约系统</div>
+            <div className="text-[10px] uppercase tracking-[0.16em] text-ink-muted">
+              SUDA DELIVERY
+            </div>
           </div>
         </div>
-        <div className="mt-4">
+        <div className="mt-3.5">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${roleMeta.badgeClass}`}
           >
@@ -76,7 +78,7 @@ export function AppShell({
         </div>
       </div>
 
-      <nav className="flex-1 px-3 space-y-1">
+      <nav className="flex-1 px-3 py-4 space-y-1">
         {menus.map((item) => {
           const Icon = VIEW_ICONS[item.view] ?? ClipboardList;
           const active = item.view === activeView;
@@ -127,7 +129,7 @@ export function AppShell({
   return (
     <div className="min-h-screen flex bg-canvas">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-parchment/80 border-r border-stone-line sticky top-0 h-screen">
+      <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-parchment/75 border-r border-stone-line sticky top-0 h-screen">
         {navContent}
       </aside>
 
@@ -172,19 +174,20 @@ export function AppShell({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onRefresh}
-              disabled={refreshing}
+              onClick={() => {
+                if (!refreshing) onRefresh();
+              }}
               className="btn-secondary btn-sm"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-brand' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 transition-transform ${refreshing ? 'animate-spin text-brand' : ''}`}
+              />
               <span>刷新</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-7 py-6 max-w-[1360px] w-full mx-auto">
-          {children}
-        </main>
+        <main className="flex-1 px-4 sm:px-7 py-6 max-w-[1360px] w-full mx-auto">{children}</main>
       </div>
     </div>
   );
