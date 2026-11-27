@@ -42,7 +42,7 @@ cd Software-Engineering-Lab3
 | 按角色和当前状态处理接单、取消、配送与收货 | [订单状态机](src/main/java/cn/edu/lab3/delivery/OrderFlow.java) |
 | 扫描超时订单、推进模拟退款 | [定时任务](src/main/java/cn/edu/lab3/delivery/Timers.java) |
 | 查询实体关系、唯一约束和索引 | [MySQL 建表迁移](src/main/resources/db/migration/V1__delivery.sql) |
-| 查看四个角色的页面和 API 调用 | [Web 前端](src/main/resources/static/) |
+| 查看四个角色的页面和 API 调用 | [Web 前端](frontend/)（React + Vite + Tailwind，构建时注入 `static/`） |
 
 <details>
 <summary>直接调用 JSON API</summary>
