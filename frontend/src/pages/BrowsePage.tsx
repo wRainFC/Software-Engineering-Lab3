@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  Check,
   Coffee,
   Flame,
   MapPin,
@@ -105,7 +106,6 @@ export function BrowsePage({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
 
-  // Per-dish coalescing queue for 0ms optimistic updates without UI flicker
   const syncQueueRef = useRef<Map<number, SyncTask>>(new Map());
   const cartRef = useRef<CartItem[]>([]);
   cartRef.current = cart;
@@ -234,7 +234,6 @@ export function BrowsePage({
             break;
           }
 
-          // If no newer target arrived during the network call, sync is complete.
           if (task.targetQty === qtyToSend && !task.replace) {
             break;
           }
@@ -372,83 +371,114 @@ export function BrowsePage({
   }
 
   const hasActiveFilter = Object.values(applied).some(Boolean);
-  const areas = splitAreas(currentShop.areas);
 
   return (
-    <div className="space-y-5 pb-20 xl:pb-4">
-      {/* Compact Store Switcher Tabs (No duplicate cards!) */}
-      {shops.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+    <div className="space-y-6 pb-20 xl:pb-4">
+      {/* Storefront Cards (店铺门头) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-ink">合作门店</h2>
+          <span className="text-xs text-ink-muted tabular">共 {shops.length} 家</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {shops.map((shop) => {
             const active = shop.id === currentShop.id;
-            const dot =
-              shop.status === 'OPEN'
-                ? 'bg-sage'
-                : shop.status === 'PAUSED'
-                  ? 'bg-amberwarm'
-                  : 'bg-crimson';
+            const shopAreas = splitAreas(shop.areas);
             return (
               <button
                 key={shop.id}
                 type="button"
                 onClick={() => selectShop(shop.id)}
-                className={`shrink-0 inline-flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-sm border transition-all ${
+                className={`group text-left rounded-2xl overflow-hidden border transition-all ${
                   active
-                    ? 'bg-ink text-white border-ink shadow-card'
-                    : 'bg-white text-ink-secondary border-stone-line hover:border-stone-hover hover:text-ink'
+                    ? 'bg-white border-brand shadow-lift ring-1 ring-brand/20'
+                    : 'bg-ivory border-stone-line hover:bg-white hover:border-stone-hover hover:shadow-card'
                 }`}
               >
-                <span className={`w-2 h-2 rounded-full ${dot}`} />
-                <span className="font-medium">{shop.name}</span>
-                <span
-                  className={`text-xs tabular ${active ? 'text-white/75' : 'text-ink-muted'}`}
-                >
-                  配送 {formatMoney(shop.fee)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Main Content + Sticky Cart Sidebar */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-6 items-start">
-        <div className="space-y-5 min-w-0">
-          {/* Unified Store Hero + Search & Category Strip */}
-          <section className="editorial-card overflow-hidden">
-            <div className="p-5 sm:p-6 bg-gradient-to-br from-[#FFF7F0] via-white to-white border-b border-stone-subtle">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-2 min-w-0">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h2 className="font-serif text-2xl font-bold text-ink tracking-tight">
-                      {currentShop.name}
-                    </h2>
-                    <StatusBadge code={currentShop.status} />
+                {/* Storefront Awning Strip */}
+                <div
+                  className={`h-1.5 w-full transition-colors ${
+                    active ? 'bg-brand' : 'bg-stone-line group-hover:bg-stone-hover'
+                  }`}
+                />
+                <div className="p-4 sm:p-5 space-y-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-11 h-11 rounded-2xl border flex items-center justify-center font-serif text-lg font-bold shrink-0 transition-colors ${
+                          active
+                            ? 'bg-brand text-white border-brand shadow-sm'
+                            : 'bg-parchment text-ink border-stone-line group-hover:bg-brand-soft group-hover:text-brand-deep group-hover:border-brand-border'
+                        }`}
+                      >
+                        {shop.name.slice(0, 1)}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-serif text-base font-bold text-ink truncate">
+                          {shop.name}
+                        </h3>
+                        <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-secondary tabular">
+                          <span>配送费 {formatMoney(shop.fee)}</span>
+                          <span className="text-stone-hover">·</span>
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <Phone className="w-3 h-3 text-ink-muted shrink-0" />
+                            {shop.phone}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <StatusBadge code={shop.status} />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
-                    <span className="inline-flex items-center gap-1 tabular">
-                      配送费 <strong className="text-ink font-semibold">{formatMoney(currentShop.fee)}</strong>
-                    </span>
-                    <span className="inline-flex items-center gap-1 tabular">
-                      <Phone className="w-3.5 h-3.5 text-ink-muted" />
-                      {currentShop.phone}
-                    </span>
-                    <div className="inline-flex flex-wrap items-center gap-1.5">
-                      {areas.map((area) => (
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-stone-subtle">
+                    <div className="flex flex-wrap gap-1.5 min-w-0">
+                      {shopAreas.map((area) => (
                         <span
                           key={area}
-                          className="inline-flex items-center gap-1 rounded-md bg-parchment/90 px-2 py-0.5 text-[11px] text-ink-secondary"
+                          className="inline-flex items-center gap-1 rounded-md bg-parchment/90 px-2 py-0.5 text-xs text-ink-secondary"
                         >
-                          <MapPin className="w-2.5 h-2.5 text-brand" />
+                          <MapPin className="w-3 h-3 text-brand shrink-0" />
                           {area}
                         </span>
                       ))}
                     </div>
+                    <span
+                      className={`shrink-0 inline-flex items-center gap-1 text-xs font-semibold ${
+                        active ? 'text-brand' : 'text-ink-muted group-hover:text-ink'
+                      }`}
+                    >
+                      {active ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>当前门店</span>
+                        </>
+                      ) : (
+                        <span>进店选购</span>
+                      )}
+                    </span>
                   </div>
                 </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
-                {/* Search Input + Advanced Filter Toggle */}
+      {/* Main Menu + Sticky Shopping Bag */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-6 items-start">
+        <div className="space-y-4 min-w-0">
+          {/* Focused Menu Toolbar (no redundant shop metadata) */}
+          <section className="editorial-card overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-stone-subtle">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="font-serif text-lg font-bold text-ink">
+                    {currentShop.name} · 菜单
+                  </h2>
+                  <span className="text-xs text-ink-muted tabular">{dishes.length} 道菜品</span>
+                </div>
+
                 <form
                   onSubmit={applyFilter}
                   className="flex items-center gap-2 w-full md:w-auto shrink-0"
@@ -486,7 +516,7 @@ export function BrowsePage({
                   className="mt-4 pt-4 border-t border-stone-subtle grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 items-end"
                 >
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                    <label className="block text-xs font-medium text-ink-muted mb-1">
                       分类名称
                     </label>
                     <input
@@ -498,7 +528,7 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                    <label className="block text-xs font-medium text-ink-muted mb-1">
                       最低价（元）
                     </label>
                     <input
@@ -511,7 +541,7 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                    <label className="block text-xs font-medium text-ink-muted mb-1">
                       最高价（元）
                     </label>
                     <input
@@ -524,7 +554,7 @@ export function BrowsePage({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                    <label className="block text-xs font-medium text-ink-muted mb-1">
                       营业状态
                     </label>
                     <select
@@ -539,7 +569,7 @@ export function BrowsePage({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-ink-muted mb-1">
+                    <label className="block text-xs font-medium text-ink-muted mb-1">
                       可售状态
                     </label>
                     <select
@@ -557,7 +587,7 @@ export function BrowsePage({
             </div>
 
             {/* Category Pills Bar */}
-            <div className="px-5 py-3 bg-canvas/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 sm:px-5 py-3 bg-canvas/70 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -650,11 +680,9 @@ export function BrowsePage({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`text-[11px] font-medium ${vis.accent}`}>
-                            {d.category}
-                          </span>
+                          <span className={`text-xs font-medium ${vis.accent}`}>{d.category}</span>
                           <span className="text-stone-hover">·</span>
-                          <span className="text-[11px] text-ink-muted tabular">
+                          <span className="text-xs text-ink-muted tabular">
                             {d.stock === 0 ? (
                               <span className="text-crimson font-medium">已售罄</span>
                             ) : !asBool(d.shelf) ? (
@@ -679,7 +707,6 @@ export function BrowsePage({
                         <span className="text-xs font-medium text-ink-muted">.{frac}</span>
                       </div>
 
-                      {/* Fixed-height action slot prevents layout shift and button flicker */}
                       <div className="h-9 flex items-center">
                         {!sellable ? (
                           <span className="text-xs font-medium text-ink-muted px-3 py-1.5 rounded-xl bg-parchment">
@@ -843,7 +870,7 @@ export function BrowsePage({
               <div className="text-sm font-semibold tabular">
                 {cart.length ? formatMoney(cartSubtotal + cartFee) : '购物袋为空'}
               </div>
-              <div className="text-[11px] text-white/70 truncate">
+              <div className="text-xs text-white/70 truncate">
                 {cart.length
                   ? `${cart[0].shop_name} · 含配送费 ${formatMoney(cartFee)}`
                   : '挑选心仪菜品'}
