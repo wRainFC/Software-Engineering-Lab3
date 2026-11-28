@@ -47,30 +47,28 @@ export function AuthPage() {
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-[#F4EDDB] text-[#1F1B18]">
       {/* Left: Pure Poster Visual Stage */}
-      <section className="lg:col-span-7 px-8 sm:px-14 lg:px-16 py-8 sm:py-10 flex flex-col justify-between">
-        {/* Quiet Brand Mark */}
-        <header className="flex items-center gap-3">
-          <span className="inline-flex items-center justify-center w-8 h-8 rounded-md bg-[#C94B26] text-[#FFFDF8] font-serif text-lg font-bold shadow-[2px_2px_0_#1F1B18]">
+      <section className="lg:col-span-7 px-8 sm:px-14 lg:px-16 py-10 sm:py-12 flex flex-col items-center justify-center text-center">
+        {/* Prominent Centered Brand Lockup */}
+        <div className="flex items-center justify-center gap-4 sm:gap-5">
+          <span className="inline-flex items-center justify-center w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-[#C94B26] text-[#FFFDF8] font-serif text-3xl sm:text-4xl font-bold border-2 border-[#1F1B18] shadow-[4px_4px_0_#1F1B18] shrink-0">
             速
           </span>
-          <span className="font-serif text-xl font-bold tracking-wider text-[#1F1B18]">
+          <h1 className="font-serif text-5xl sm:text-6xl xl:text-[68px] font-bold tracking-wider leading-none text-[#1F1B18]">
             速达外卖
-          </span>
-        </header>
-
-        {/* Unified Focal Centerpiece: Headline + Artwork */}
-        <div className="my-auto py-8 flex flex-col items-center text-center">
-          <h1 className="font-serif text-5xl sm:text-6xl xl:text-7xl font-bold tracking-tight leading-none text-[#1F1B18]">
-            趁热吃<span className="text-[#C94B26]">。</span>
           </h1>
-          <img
-            src={heroBistro}
-            alt="热气腾腾的红烧牛肉面与外带餐袋版画插图"
-            className="mt-4 w-full max-w-[580px] h-auto object-contain mix-blend-multiply select-none pointer-events-none"
-          />
         </div>
 
-        <div className="h-4" aria-hidden="true" />
+        {/* Seamless Screenprint Hero Artwork */}
+        <img
+          src={heroBistro}
+          alt="热气腾腾的红烧牛肉面与外带餐袋版画插图"
+          className="mt-5 w-full max-w-[560px] h-auto object-contain mix-blend-multiply select-none pointer-events-none"
+        />
+
+        {/* Crisp Brand Signature */}
+        <p className="mt-2 font-serif text-2xl sm:text-3xl font-bold tracking-[0.22em] text-[#C94B26]">
+          趁热吃。
+        </p>
       </section>
 
       {/* Right: Clean Letterpress Sign-In Column */}
