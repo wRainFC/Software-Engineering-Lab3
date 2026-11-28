@@ -1,5 +1,6 @@
-import {ArrowRight, Eye, EyeOff, Lock, User} from 'lucide-react';
+import {ArrowRight, Eye, EyeOff} from 'lucide-react';
 import {useState, type FormEvent} from 'react';
+import heroBistro from '../assets/hero-bistro.webp';
 import {useAuth} from '../context/AuthContext';
 import {useToast} from '../context/ToastContext';
 
@@ -44,162 +45,160 @@ export function AuthPage() {
   };
 
   return (
-    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-canvas">
-      {/* Left Focused Editorial Hero */}
-      <section className="lg:col-span-7 relative overflow-hidden bg-[#1D1714] text-[#FAF5EE] px-8 py-12 sm:px-14 sm:py-16 lg:px-20 lg:py-20 flex flex-col justify-between">
-        {/* Warm ambient radial glows */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-28 -left-24 w-[480px] h-[480px] rounded-full opacity-35 blur-3xl"
-          style={{
-            background: 'radial-gradient(circle, #D4582F 0%, rgba(212,88,47,0) 70%)',
-          }}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-36 -right-24 w-[440px] h-[440px] rounded-full opacity-25 blur-3xl"
-          style={{
-            background: 'radial-gradient(circle, #E39B4B 0%, rgba(227,155,75,0) 70%)',
-          }}
-        />
-
-        {/* Brand Header */}
-        <header className="relative z-10 flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-brand text-white flex items-center justify-center font-serif text-2xl font-bold shadow-md">
+    <div className="min-h-screen flex flex-col bg-[#F4EDDB] text-[#1F1B18]">
+      {/* Top Broadsheet Masthead */}
+      <header className="h-16 px-6 sm:px-10 lg:px-14 border-b border-[#1F1B18]/15 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center justify-center w-8 h-8 rounded-md bg-[#C94B26] text-[#FFFDF8] font-serif text-lg font-bold shadow-[2px_2px_0_#1F1B18]">
             速
-          </div>
-          <span className="font-serif text-xl font-bold tracking-wide text-[#FFFDF9]">
+          </span>
+          <span className="font-serif text-xl font-bold tracking-wider text-[#1F1B18]">
             速达外卖
           </span>
-        </header>
-
-        {/* Single Focal Headline */}
-        <div className="relative z-10 my-16 lg:my-0 max-w-lg">
-          <div className="w-12 h-1 rounded-full bg-brand mb-8" />
-          <h1 className="font-serif text-4xl sm:text-5xl xl:text-6xl font-bold leading-[1.16] tracking-tight text-[#FFFDF9]">
-            好味趁热，
-            <br />
-            <span className="text-[#F2A67E]">速达即至。</span>
-          </h1>
-          <p className="mt-6 text-base sm:text-lg text-[#D4C7BC] leading-relaxed">
-            点餐、接单、配送与结算一体化外卖履约平台。
-          </p>
         </div>
+        <span className="text-sm font-medium tracking-wide text-[#5C534A]">
+          现做热餐 · 即时送达
+        </span>
+      </header>
 
-        {/* Quiet Footer Anchor */}
-        <footer className="relative z-10 text-sm text-[#9E9084]">
-          速达外卖点餐与配送系统
-        </footer>
-      </section>
+      {/* Main Editorial Poster + Counter Sign-In Grid */}
+      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12">
+        {/* Left: Print-Poster Art Stage */}
+        <section className="lg:col-span-7 lg:border-r border-b lg:border-b-0 border-[#1F1B18]/15 px-6 sm:px-10 lg:px-14 py-10 lg:py-12 flex flex-col justify-between">
+          {/* Monumental Poster Headline + Vertical Vermilion Seal */}
+          <div className="flex items-start justify-between gap-6">
+            <div>
+              <h1 className="font-serif text-6xl sm:text-7xl xl:text-[84px] font-bold tracking-tight leading-[1.04] text-[#1F1B18]">
+                趁热吃<span className="text-[#C94B26]">。</span>
+              </h1>
+              <p className="mt-4 text-base sm:text-lg text-[#554B42] max-w-md leading-relaxed">
+                点餐、出餐与配送步步清晰，把刚出锅的一餐稳稳送到手边。
+              </p>
+            </div>
 
-      {/* Right Clean Auth Form */}
-      <section className="lg:col-span-5 flex items-center justify-center p-6 sm:p-10 lg:p-14 bg-canvas">
-        <div className="w-full max-w-[420px] editorial-card p-8 sm:p-9 shadow-lift">
-          {/* Segmented Switcher */}
-          <div className="grid grid-cols-2 rounded-xl bg-parchment p-1 border border-stone-subtle">
-            <button
-              type="button"
-              onClick={() => {
-                setRegisterMode(false);
-                setError('');
-              }}
-              className={`h-10 rounded-lg text-sm font-semibold transition-all ${
-                !registerMode
-                  ? 'bg-white text-ink shadow-card'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
+            {/* Traditional Vertical Vermilion Chop Stamp */}
+            <div
+              aria-hidden="true"
+              className="hidden sm:flex items-center justify-center border-2 border-[#C94B26] text-[#C94B26] rounded-sm px-2 py-2.5 font-serif text-sm font-bold tracking-[0.28em] select-none shrink-0"
+              style={{writingMode: 'vertical-rl'}}
             >
-              登录
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRegisterMode(true);
-                setError('');
-              }}
-              className={`h-10 rounded-lg text-sm font-semibold transition-all ${
-                registerMode
-                  ? 'bg-white text-ink shadow-card'
-                  : 'text-ink-secondary hover:text-ink'
-              }`}
-            >
-              注册顾客
-            </button>
+              热食速达
+            </div>
           </div>
 
-          <h2 className="mt-7 text-2xl font-bold text-ink tracking-tight">
-            {registerMode ? '创建顾客账号' : '欢迎回来'}
-          </h2>
+          {/* Seamless Screenprint Hero Artwork */}
+          <div className="mt-6 lg:mt-4 flex-1 flex items-center justify-center">
+            <img
+              src={heroBistro}
+              alt="热气腾腾的红烧牛肉面与外带餐袋版画插图"
+              className="w-full max-w-[540px] h-auto object-contain mix-blend-multiply select-none pointer-events-none"
+            />
+          </div>
+        </section>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-5" noValidate>
-            <div>
-              <label
-                htmlFor="auth-account"
-                className="block text-sm font-medium text-ink-secondary mb-2"
+        {/* Right: Letterpress Counter Sign-In Column */}
+        <section className="lg:col-span-5 bg-[#F9F4E8] px-6 sm:px-12 lg:px-14 py-12 flex flex-col justify-center">
+          <div className="w-full max-w-[380px] mx-auto">
+            {/* Typographic Underline Tabs */}
+            <div className="flex items-center gap-8 border-b border-[#1F1B18]/15">
+              <button
+                type="button"
+                onClick={() => {
+                  setRegisterMode(false);
+                  setError('');
+                }}
+                className={`pb-3.5 text-lg font-serif font-bold transition-colors relative ${
+                  !registerMode ? 'text-[#1F1B18]' : 'text-[#8C8277] hover:text-[#1F1B18]'
+                }`}
               >
-                账号
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                登录
+                {!registerMode && (
+                  <span className="absolute left-0 right-0 -bottom-[1px] h-[2.5px] bg-[#C94B26]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRegisterMode(true);
+                  setError('');
+                }}
+                className={`pb-3.5 text-lg font-serif font-bold transition-colors relative ${
+                  registerMode ? 'text-[#1F1B18]' : 'text-[#8C8277] hover:text-[#1F1B18]'
+                }`}
+              >
+                注册顾客
+                {registerMode && (
+                  <span className="absolute left-0 right-0 -bottom-[1px] h-[2.5px] bg-[#C94B26]" />
+                )}
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="mt-8 space-y-6" noValidate>
+              <div>
+                <label
+                  htmlFor="auth-account"
+                  className="block text-sm font-semibold text-[#1F1B18] mb-2"
+                >
+                  账号
+                </label>
                 <input
                   id="auth-account"
                   type="text"
                   autoComplete="username"
                   autoFocus
-                  className="editorial-input h-12 pl-10 text-base"
+                  className="w-full h-12 rounded-lg border-[1.5px] border-[#1F1B18]/25 bg-[#FFFDF8] px-4 text-base text-[#1F1B18] placeholder:text-[#9A8F83] transition-colors focus:outline-none focus:border-[#1F1B18]"
                   placeholder="请输入账号"
                   value={account}
                   onChange={(e) => setAccount(e.target.value)}
                 />
               </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="block text-sm font-medium text-ink-secondary mb-2"
-              >
-                密码
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="auth-password"
-                  type={showPwd ? 'text' : 'password'}
-                  autoComplete={registerMode ? 'new-password' : 'current-password'}
-                  className="editorial-input h-12 pl-10 pr-11 text-base"
-                  placeholder={registerMode ? '至少 8 位密码' : '请输入密码'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPwd((v) => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-ink-muted hover:text-ink transition-colors"
-                  aria-label={showPwd ? '隐藏密码' : '显示密码'}
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="block text-sm font-semibold text-[#1F1B18] mb-2"
                 >
-                  {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+                  密码
+                </label>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPwd ? 'text' : 'password'}
+                    autoComplete={registerMode ? 'new-password' : 'current-password'}
+                    className="w-full h-12 rounded-lg border-[1.5px] border-[#1F1B18]/25 bg-[#FFFDF8] px-4 pr-12 text-base text-[#1F1B18] placeholder:text-[#9A8F83] transition-colors focus:outline-none focus:border-[#1F1B18]"
+                    placeholder={registerMode ? '至少 8 位密码' : '请输入密码'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPwd((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-[#7A7066] hover:text-[#1F1B18] transition-colors"
+                    aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                  >
+                    {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {error && (
-              <div className="rounded-xl bg-crimson-soft border border-crimson-border px-4 py-3 text-sm text-crimson">
-                {error}
-              </div>
-            )}
+              {error && (
+                <div className="rounded-lg bg-[#FDECEB] border border-[#C94B26]/40 px-4 py-3 text-sm text-[#B42318]">
+                  {error}
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="btn-primary h-12 w-full text-base font-semibold mt-2"
-            >
-              <span>{submitting ? '正在提交…' : registerMode ? '注册并登录' : '登录'}</span>
-              {!submitting && <ArrowRight className="w-4 h-4" />}
-            </button>
-          </form>
-        </div>
-      </section>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full h-12 rounded-lg bg-[#C94B26] text-[#FFFDF8] text-base font-semibold border-[1.5px] border-[#1F1B18] shadow-[3px_3px_0_#1F1B18] hover:bg-[#B7401E] active:translate-x-[2px] active:translate-y-[2px] active:shadow-[1px_1px_0_#1F1B18] transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:pointer-events-none"
+              >
+                <span>{submitting ? '正在提交…' : registerMode ? '注册并进入' : '进入系统'}</span>
+                {!submitting && <ArrowRight className="w-4 h-4" />}
+              </button>
+            </form>
+          </div>
+        </section>
+      </main>
     </div>
   );
 }
