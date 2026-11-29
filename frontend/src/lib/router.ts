@@ -1,12 +1,12 @@
 import {useCallback, useEffect, useState} from 'react';
-import type {Role} from '../types/api';
+import type {Role, RouteView} from '../types/api';
 
 export interface RouteState {
-  view: string;
+  view: RouteView | '';
   id: string | null;
 }
 
-export const ROLE_MENUS: Record<Role, {view: string; title: string}[]> = {
+export const ROLE_MENUS: Record<Role, {view: RouteView; title: string}[]> = {
   CUSTOMER: [
     {view: 'browse', title: '选店点餐'},
     {view: 'checkout', title: '购物车与结算'},
@@ -25,7 +25,7 @@ export const ROLE_MENUS: Record<Role, {view: string; title: string}[]> = {
   ],
 };
 
-function parseHash(): RouteState {
+function parseHash(): {view: string; id: string | null} {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [view = '', id = ''] = raw.split('/');
   return {view, id: id || null};
@@ -41,7 +41,7 @@ export function navigate(route: string) {
 }
 
 export function useHashRoute(role: Role | null): RouteState & {go: (route: string) => void} {
-  const [raw, setRaw] = useState<RouteState>(parseHash);
+  const [raw, setRaw] = useState(parseHash);
 
   useEffect(() => {
     const onHash = () => setRaw(parseHash());
@@ -58,8 +58,9 @@ export function useHashRoute(role: Role | null): RouteState & {go: (route: strin
   }
 
   const allowed = ROLE_MENUS[role];
-  if (!allowed.some((m) => m.view === raw.view)) {
+  const matched = allowed.find((m) => m.view === raw.view);
+  if (!matched) {
     return {view: allowed[0].view, id: null, go};
   }
-  return {...raw, go};
+  return {view: matched.view, id: raw.id, go};
 }

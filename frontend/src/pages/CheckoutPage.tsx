@@ -1,28 +1,23 @@
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  MapPin,
-  Minus,
-  Pencil,
-  Plus,
-  RefreshCw,
-  ShoppingBag,
-  Trash2,
-} from 'lucide-react';
-import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent} from 'react';
+import {AlertTriangle, ArrowRight, Minus, Plus, RefreshCw, ShoppingBag, Trash2} from 'lucide-react';
+import {useMemo, useState} from 'react';
+import {AddressModal} from '../components/checkout/AddressModal';
+import {AddressSection} from '../components/checkout/AddressSection';
+import {RequoteModal} from '../components/checkout/RequoteModal';
 import {EmptyState, PageSkeleton} from '../components/EmptyState';
 import {useAuth} from '../context/AuthContext';
-import {Modal, useDialog} from '../context/DialogContext';
+import {useCart} from '../context/CartContext';
+import {useDialog} from '../context/DialogContext';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api, ApiError} from '../lib/api';
-import {asBool, formatMoney, shopCoversRegion} from '../lib/format';
+import {formatMoney, shopCoversRegion} from '../lib/format';
 import {
   clearPendingCheckout,
   readPendingCheckout,
   safeUuid,
   savePendingCheckout,
 } from '../lib/idempotency';
+import {isRequotePayload} from '../lib/normalizers';
 import type {
   Address,
   CartItem,
@@ -32,9 +27,10 @@ import type {
   SimilarOrder,
 } from '../types/api';
 
-interface SyncTask {
-  targetQty: number;
-  running: boolean;
+interface CheckoutPayload {
+  addresses: Address[];
+  similar: SimilarOrder[];
+  cart: CartItem[];
 }
 
 export function CheckoutPage({
@@ -49,73 +45,58 @@ export function CheckoutPage({
   const {actor} = useAuth();
   const {notify} = useToast();
   const {confirm} = useDialog();
+  const {cart, cartSubtotal, cartFee, syncing, refreshCart, setDishQuantity, flushCartSync} =
+    useCart();
 
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [addresses, setAddresses] = useState<Address[]>([]);
-  const [similar, setSimilar] = useState<SimilarOrder[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<number | null>(null);
   const [pendingCmd, setPendingCmd] = useState<CheckoutCommand | null>(() =>
     actor ? readPendingCheckout(actor.id) : null,
   );
-  const [initialLoading, setInitialLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-
-  const syncQueueRef = useRef<Map<number, SyncTask>>(new Map());
-
-  // Address editor modal state
   const [editingAddr, setEditingAddr] = useState<Partial<Address> | null>(null);
-  const [addrForm, setAddrForm] = useState({contact: '', phone: '', region: '', detail: ''});
-  const [savingAddr, setSavingAddr] = useState(false);
-
-  // Requote confirmation modal state
   const [requote, setRequote] = useState<{cmd: CheckoutCommand; quote: RequotePayload} | null>(
     null,
   );
 
-  const loadData = useCallback(async () => {
-    const [cartRows, addrRows, similarRows] = await Promise.all([
-      api<CartItem[]>('/cart'),
-      api<Address[]>('/addresses'),
-      api<SimilarOrder[]>('/cart/similar'),
-    ]);
-    setCart(cartRows);
-    setAddresses(addrRows);
-    setSimilar(similarRows);
-    setSelectedAddressId((prev) => {
-      if (prev && addrRows.some((a) => a.id === prev)) return prev;
-      const areas = cartRows[0]?.areas;
-      const covered = areas ? addrRows.find((a) => shopCoversRegion(areas, a.region)) : undefined;
-      return covered?.id ?? addrRows[0]?.id ?? null;
-    });
-    if (actor) {
-      setPendingCmd(readPendingCheckout(actor.id));
-    }
-  }, [actor]);
-
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadData()
-      .catch((e) => {
-        if (active) notify(e instanceof Error ? e.message : '加载结算信息失败', 'error');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
+  const {
+    data: checkoutData,
+    setData: setCheckoutData,
+    initialLoading,
+    reload,
+  } = useAsyncResource<CheckoutPayload>(
+    async (signal) => {
+      await flushCartSync();
+      const [cartRows, addrRows, similarRows] = await Promise.all([
+        refreshCart(signal),
+        api<Address[]>('/addresses', 'GET', undefined, {signal}),
+        api<SimilarOrder[]>('/cart/similar', 'GET', undefined, {signal}),
+      ]);
+      return {cart: cartRows, addresses: addrRows, similar: similarRows};
+    },
+    [refreshSignal, actor?.id, refreshCart, flushCartSync],
+    {
+      errorMessage: '加载结算信息失败',
+      onBusyChange,
+      onSuccess: ({cart: cartRows, addresses: addrRows}) => {
+        setSelectedAddressId((prev) => {
+          if (prev && addrRows.some((a) => a.id === prev)) return prev;
+          const areas = cartRows[0]?.areas;
+          const covered = areas
+            ? addrRows.find((a) => shopCoversRegion(areas, a.region))
+            : undefined;
+          return covered?.id ?? addrRows[0]?.id ?? null;
+        });
+        if (actor) {
+          setPendingCmd(readPendingCheckout(actor.id));
         }
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadData, refreshSignal, notify, onBusyChange]);
-
-  const subtotal = useMemo(
-    () => cart.reduce((sum, i) => sum + i.quantity * i.price, 0),
-    [cart],
+      },
+    },
   );
-  const fee = cart[0]?.fee ?? 0;
-  const total = subtotal + fee;
+
+  const addresses = checkoutData?.addresses ?? [];
+  const similar = checkoutData?.similar ?? [];
+
+  const total = cartSubtotal + cartFee;
   const currentAreas = cart[0]?.areas ?? '';
   const selectedAddress = useMemo(
     () => addresses.find((a) => a.id === selectedAddressId) ?? null,
@@ -125,7 +106,7 @@ export function CheckoutPage({
     selectedAddress && cart.length > 0 && shopCoversRegion(currentAreas, selectedAddress.region),
   );
   const hasInvalidItem = cart.some(
-    (i) => !asBool(i.shelf) || i.stock < i.quantity || i.shop_status !== 'OPEN',
+    (i) => !i.shelf || i.stock < i.quantity || i.shop_status !== 'OPEN',
   );
 
   const blockedReason = useMemo(() => {
@@ -137,83 +118,16 @@ export function CheckoutPage({
     return null;
   }, [pendingCmd, cart.length, hasInvalidItem, selectedAddress, addressCovered]);
 
-  const flushCartSync = useCallback(
-    async (dishId: number) => {
-      const queue = syncQueueRef.current;
-      const task = queue.get(dishId);
-      if (!task || task.running) return;
-      task.running = true;
-
-      try {
-        while (true) {
-          const qtyToSend = task.targetQty;
-          try {
-            await api('/cart/' + dishId, 'POST', {quantity: qtyToSend, replace: false});
-          } catch (err) {
-            notify(err instanceof Error ? err.message : '更新购物车失败', 'error');
-            const authoritative = await api<CartItem[]>('/cart');
-            setCart(authoritative);
-            break;
-          }
-          if (task.targetQty === qtyToSend) break;
-        }
-        // Refresh similar-order detection silently after sync completes
-        api<SimilarOrder[]>('/cart/similar')
-          .then(setSimilar)
-          .catch(() => {});
-      } finally {
-        queue.delete(dishId);
-      }
-    },
-    [notify],
-  );
-
-  const updateCartItem = (dishId: number, qty: number) => {
-    const clamped = Math.max(0, Math.min(99, qty));
-    setCart((prev) =>
-      clamped === 0
-        ? prev.filter((i) => i.id !== dishId)
-        : prev.map((i) => (i.id === dishId ? {...i, quantity: clamped} : i)),
-    );
-    const queue = syncQueueRef.current;
-    const existing = queue.get(dishId);
-    if (existing) {
-      existing.targetQty = clamped;
-    } else {
-      queue.set(dishId, {targetQty: clamped, running: false});
-    }
-    void flushCartSync(dishId);
+  const refreshSimilar = () => {
+    api<SimilarOrder[]>('/cart/similar')
+      .then((rows) => {
+        setCheckoutData((prev) => (prev ? {...prev, similar: rows} : prev));
+      })
+      .catch(() => {});
   };
 
-  const openAddrModal = (addr?: Address) => {
-    setEditingAddr(addr ?? {});
-    setAddrForm({
-      contact: addr?.contact ?? '',
-      phone: addr?.phone ?? '',
-      region: addr?.region ?? '',
-      detail: addr?.detail ?? '',
-    });
-  };
-
-  const saveAddress = async (e: FormEvent) => {
-    e.preventDefault();
-    setSavingAddr(true);
-    try {
-      const path = editingAddr?.id ? '/addresses/' + editingAddr.id : '/addresses';
-      await api(path, 'POST', {
-        contact: addrForm.contact.trim(),
-        phone: addrForm.phone.trim(),
-        region: addrForm.region.trim(),
-        detail: addrForm.detail.trim(),
-      });
-      setEditingAddr(null);
-      notify(editingAddr?.id ? '收货地址已更新' : '收货地址已新增', 'success');
-      await loadData();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存地址失败', 'error');
-    } finally {
-      setSavingAddr(false);
-    }
+  const updateCartItem = (item: CartItem, qty: number) => {
+    void setDishQuantity(item, qty, {onSynced: refreshSimilar});
   };
 
   const deleteAddress = async (addr: Address) => {
@@ -227,7 +141,7 @@ export function CheckoutPage({
     try {
       await api('/addresses/' + addr.id, 'DELETE');
       notify('地址已删除', 'success');
-      await loadData();
+      await reload();
     } catch (err) {
       notify(err instanceof Error ? err.message : '删除地址失败', 'error');
     }
@@ -237,6 +151,7 @@ export function CheckoutPage({
     if (!actor || !order.id) return;
     clearPendingCheckout(actor.id);
     setPendingCmd(null);
+    void refreshCart().catch(() => {});
     notify(`订单已创建 · ${order.order_no ?? ''}`, 'success');
     onGo('orders/' + order.id);
   };
@@ -252,40 +167,43 @@ export function CheckoutPage({
         finishOrder(result);
       } else {
         notify('请求处理中，请稍后查询原请求结果', 'info');
-        await loadData();
+        await reload();
       }
     } catch (err) {
-      if (err instanceof ApiError && err.data?.code === 'REQUOTE') {
+      if (err instanceof ApiError && isRequotePayload(err.data)) {
         clearPendingCheckout(actor.id);
         setPendingCmd(null);
-        setRequote({cmd, quote: err.data as unknown as RequotePayload});
-        await loadData();
+        setRequote({cmd, quote: err.data});
+        await reload();
         return;
       }
       if (err instanceof ApiError && err.status && err.status < 500) {
         clearPendingCheckout(actor.id);
         setPendingCmd(null);
         notify(err.message, 'error');
-        await loadData();
+        await reload();
         return;
       }
       notify('网络或服务异常，结果待查询，请使用原请求号查询或重试', 'warning');
-      await loadData();
+      await reload();
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handlePlaceOrder = () => {
-    if (!selectedAddress || blockedReason) return;
+  const handlePlaceOrder = async () => {
+    if (!selectedAddress || blockedReason || submitting) return;
+    if (syncing) {
+      await flushCartSync();
+    }
     const cmd: CheckoutCommand = {
       addressId: selectedAddress.id,
       items: cart.map((i) => ({dishId: i.id, quantity: i.quantity, price: i.price})),
       confirmedTotal: total,
-      confirmedFee: fee,
+      confirmedFee: cartFee,
       requestNo: safeUuid(),
     };
-    void submitCommand(cmd);
+    await submitCommand(cmd);
   };
 
   const handleRecover = async (cmd: CheckoutCommand) => {
@@ -351,7 +269,7 @@ export function CheckoutPage({
           <button
             type="button"
             disabled={submitting}
-            onClick={() => handleRecover(pendingCmd)}
+            onClick={() => void handleRecover(pendingCmd)}
             className="btn-primary btn-sm"
           >
             {submitting ? '查询中…' : '查询或重试原请求'}
@@ -394,9 +312,7 @@ export function CheckoutPage({
               <ul className="divide-y divide-stone-subtle">
                 {cart.map((item) => {
                   const unavailable =
-                    !asBool(item.shelf) ||
-                    item.stock < item.quantity ||
-                    item.shop_status !== 'OPEN';
+                    !item.shelf || item.stock < item.quantity || item.shop_status !== 'OPEN';
                   return (
                     <li
                       key={item.id}
@@ -422,7 +338,7 @@ export function CheckoutPage({
                           <button
                             type="button"
                             disabled={item.quantity <= 1}
-                            onClick={() => updateCartItem(item.id, item.quantity - 1)}
+                            onClick={() => updateCartItem(item, item.quantity - 1)}
                             className="w-7 h-7 rounded-lg bg-white hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform disabled:opacity-35"
                             aria-label="减少份数"
                           >
@@ -434,7 +350,7 @@ export function CheckoutPage({
                           <button
                             type="button"
                             disabled={item.quantity >= Math.min(99, item.stock)}
-                            onClick={() => updateCartItem(item.id, item.quantity + 1)}
+                            onClick={() => updateCartItem(item, item.quantity + 1)}
                             className="w-7 h-7 rounded-lg bg-white hover:bg-parchment active:scale-95 flex items-center justify-center text-ink-secondary transition-transform disabled:opacity-35"
                             aria-label="增加份数"
                           >
@@ -443,7 +359,7 @@ export function CheckoutPage({
                         </div>
                         <button
                           type="button"
-                          onClick={() => updateCartItem(item.id, 0)}
+                          onClick={() => updateCartItem(item, 0)}
                           className="btn-ghost btn-sm text-ink-muted hover:text-crimson px-2"
                           aria-label="移除菜品"
                         >
@@ -457,104 +373,16 @@ export function CheckoutPage({
             )}
           </section>
 
-          {/* Address Cards */}
-          <section className="editorial-card p-5">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-base font-semibold text-ink">收货地址</h2>
-                <p className="text-xs text-ink-muted mt-0.5">
-                  {cart.length > 0 ? `当前店铺服务区：${currentAreas}` : '管理您的常用收货地址'}
-                </p>
-              </div>
-              <button type="button" onClick={() => openAddrModal()} className="btn-soft btn-sm">
-                <Plus className="w-3.5 h-3.5" />
-                <span>新增地址</span>
-              </button>
-            </div>
-
-            {addresses.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-stone-hover p-6 text-center text-sm text-ink-muted">
-                暂无收货地址，请先新增一条配送地址。
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {addresses.map((addr) => {
-                  const selected = addr.id === selectedAddressId;
-                  const covered = cart.length === 0 || shopCoversRegion(currentAreas, addr.region);
-                  return (
-                    <div
-                      key={addr.id}
-                      onClick={() => setSelectedAddressId(addr.id)}
-                      role="radio"
-                      aria-checked={selected}
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedAddressId(addr.id);
-                        }
-                      }}
-                      className={`cursor-pointer rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 ${
-                        selected
-                          ? 'bg-brand-soft/35 border-brand ring-1 ring-brand/20'
-                          : 'bg-ivory border-stone-line hover:border-stone-hover'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-1.5 font-medium text-sm text-ink">
-                            {selected && <CheckCircle2 className="w-4 h-4 text-brand shrink-0" />}
-                            <span>{addr.contact}</span>
-                            <span className="text-ink-muted font-normal tabular">{addr.phone}</span>
-                          </div>
-                          {cart.length > 0 && (
-                            <span
-                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full border shrink-0 ${
-                                covered
-                                  ? 'bg-sage-soft text-sage border-sage-border'
-                                  : 'bg-crimson-soft text-crimson border-crimson-border'
-                              }`}
-                            >
-                              {covered ? '可配送' : '超服务区'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-2 text-xs text-ink-secondary flex items-start gap-1.5 leading-relaxed">
-                          <MapPin className="w-3.5 h-3.5 text-ink-muted shrink-0 mt-0.5" />
-                          <span>
-                            <strong className="font-medium text-ink">{addr.region}</strong>{' '}
-                            {addr.detail}
-                          </span>
-                        </p>
-                      </div>
-
-                      <div
-                        className="flex items-center justify-end gap-1 pt-2 border-t border-stone-subtle"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => openAddrModal(addr)}
-                          className="btn-ghost btn-sm px-2.5"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>编辑</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteAddress(addr)}
-                          className="btn-ghost btn-sm px-2.5 text-crimson hover:bg-crimson-soft hover:text-crimson"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>删除</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <AddressSection
+            addresses={addresses}
+            selectedAddressId={selectedAddressId}
+            cartHasItems={cart.length > 0}
+            currentAreas={currentAreas}
+            onSelect={setSelectedAddressId}
+            onAdd={() => setEditingAddr({})}
+            onEdit={(addr) => setEditingAddr(addr)}
+            onDelete={(addr) => void deleteAddress(addr)}
+          />
         </div>
 
         {/* Right Sticky Order Confirmation Card */}
@@ -578,11 +406,11 @@ export function CheckoutPage({
             <div className="space-y-2 text-sm">
               <div className="flex justify-between text-ink-secondary">
                 <span>商品小计</span>
-                <span className="tabular">{formatMoney(subtotal)}</span>
+                <span className="tabular">{formatMoney(cartSubtotal)}</span>
               </div>
               <div className="flex justify-between text-ink-secondary">
                 <span>固定配送费</span>
-                <span className="tabular">{formatMoney(fee)}</span>
+                <span className="tabular">{formatMoney(cartFee)}</span>
               </div>
               <div className="pt-3 border-t border-stone-subtle flex items-baseline justify-between">
                 <span className="font-medium text-ink">应付合计</span>
@@ -600,12 +428,14 @@ export function CheckoutPage({
 
             <button
               type="button"
-              disabled={Boolean(blockedReason) || submitting}
-              onClick={handlePlaceOrder}
+              disabled={Boolean(blockedReason) || submitting || syncing}
+              onClick={() => void handlePlaceOrder()}
               className="btn-primary btn-lg w-full"
             >
-              <span>{submitting ? '正在提交订单…' : '提交订单并模拟付款'}</span>
-              {!submitting && <ArrowRight className="w-4 h-4" />}
+              <span>
+                {submitting ? '正在提交订单…' : syncing ? '正在同步购物袋…' : '提交订单并模拟付款'}
+              </span>
+              {!submitting && !syncing && <ArrowRight className="w-4 h-4" />}
             </button>
             <p className="text-[11px] text-ink-muted text-center">
               下单时将校验最新报价并同事务扣减库存与记录模拟付款
@@ -614,148 +444,23 @@ export function CheckoutPage({
         </aside>
       </div>
 
-      {/* Address Create/Edit Modal */}
-      <Modal
-        open={editingAddr !== null}
-        title={editingAddr?.id ? '编辑收货地址' : '新增收货地址'}
+      <AddressModal
+        editingAddr={editingAddr}
         onClose={() => setEditingAddr(null)}
-        maxWidth="max-w-md"
-      >
-        <form onSubmit={saveAddress} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-ink-secondary mb-1.5">联系人</label>
-              <input
-                type="text"
-                required
-                maxLength={80}
-                className="editorial-input"
-                placeholder="如：王同学"
-                value={addrForm.contact}
-                onChange={(e) => setAddrForm((f) => ({...f, contact: e.target.value}))}
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-ink-secondary mb-1.5">手机号</label>
-              <input
-                type="tel"
-                required
-                className="editorial-input tabular"
-                placeholder="13800000001"
-                value={addrForm.phone}
-                onChange={(e) => setAddrForm((f) => ({...f, phone: e.target.value}))}
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-ink-secondary mb-1.5">
-              服务区域
-            </label>
-            <input
-              type="text"
-              required
-              maxLength={100}
-              className="editorial-input"
-              placeholder="如：仙林校区（需与店铺服务区匹配）"
-              value={addrForm.region}
-              onChange={(e) => setAddrForm((f) => ({...f, region: e.target.value}))}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-ink-secondary mb-1.5">详细地址</label>
-            <input
-              type="text"
-              required
-              maxLength={240}
-              className="editorial-input"
-              placeholder="楼栋、门牌号等"
-              value={addrForm.detail}
-              onChange={(e) => setAddrForm((f) => ({...f, detail: e.target.value}))}
-            />
-          </div>
-          <div className="flex justify-end gap-2.5 pt-2">
-            <button type="button" className="btn-secondary" onClick={() => setEditingAddr(null)}>
-              取消
-            </button>
-            <button type="submit" disabled={savingAddr} className="btn-primary">
-              {savingAddr ? '保存中…' : '保存地址'}
-            </button>
-          </div>
-        </form>
-      </Modal>
+        onSaved={async () => {
+          await reload();
+        }}
+      />
 
-      {/* REQUOTE Diff Confirmation Modal */}
-      <Modal
-        open={requote !== null}
-        title="报价已变更，请确认新金额"
-        subtitle="菜品单价或配送费在您结算期间发生变化，确认后将使用新请求号重新下单。"
+      <RequoteModal
+        requote={requote}
+        submitting={submitting}
         onClose={() => setRequote(null)}
-        maxWidth="max-w-md"
-      >
-        {requote && (
-          <div className="space-y-4">
-            <div className="rounded-xl bg-amberwarm-soft border border-amberwarm-border p-3.5 flex items-center justify-between text-sm">
-              <span className="text-ink-secondary">总计变化</span>
-              <div className="flex items-center gap-2 tabular font-semibold">
-                <span className="text-ink-muted line-through">
-                  {formatMoney(requote.quote.oldTotal)}
-                </span>
-                <ArrowRight className="w-3.5 h-3.5 text-amberwarm" />
-                <span className="text-brand-deep text-base">
-                  {formatMoney(requote.quote.total)}
-                </span>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-stone-line divide-y divide-stone-subtle text-sm">
-              {requote.quote.items.map((item) => (
-                <div key={item.id} className="px-3.5 py-2.5 flex justify-between gap-2">
-                  <span className="text-ink">
-                    {item.name} <span className="text-ink-muted">× {item.quantity}</span>
-                  </span>
-                  <span className="tabular font-medium text-ink">
-                    {formatMoney(item.price)} / 份
-                  </span>
-                </div>
-              ))}
-              <div className="px-3.5 py-2.5 flex justify-between text-xs text-ink-secondary bg-canvas">
-                <span>最新配送费</span>
-                <span className="tabular font-medium text-ink">
-                  {formatMoney(requote.quote.fee)}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button type="button" className="btn-secondary" onClick={() => setRequote(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                className="btn-primary"
-                onClick={() => {
-                  const nextCmd: CheckoutCommand = {
-                    ...requote.cmd,
-                    requestNo: safeUuid(),
-                    confirmedTotal: requote.quote.total,
-                    confirmedFee: requote.quote.fee,
-                    items: requote.quote.items.map((i) => ({
-                      dishId: i.id,
-                      quantity: i.quantity,
-                      price: i.price,
-                    })),
-                  };
-                  setRequote(null);
-                  void submitCommand(nextCmd);
-                }}
-              >
-                确认新报价并下单
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
+        onConfirm={(nextCmd) => {
+          setRequote(null);
+          void submitCommand(nextCmd);
+        }}
+      />
     </div>
   );
 }

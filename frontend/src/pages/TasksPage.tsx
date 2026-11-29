@@ -8,12 +8,13 @@ import {
   Phone,
   Store,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useMemo, useState} from 'react';
 import {EmptyState, PageSkeleton} from '../components/EmptyState';
 import {StatusBadge} from '../components/StatusBadge';
 import {useAuth} from '../context/AuthContext';
 import {useDialog} from '../context/DialogContext';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api} from '../lib/api';
 import {formatDateTime} from '../lib/format';
 import {executeOrderAction} from '../lib/orderActions';
@@ -30,33 +31,19 @@ export function TasksPage({
   const {notify} = useToast();
   const dialogs = useDialog();
 
-  const [tasks, setTasks] = useState<RiderTask[]>([]);
   const [tab, setTab] = useState<'active' | 'history'>('active');
-  const [initialLoading, setInitialLoading] = useState(true);
   const [busyTaskId, setBusyTaskId] = useState<number | null>(null);
 
-  const loadTasks = useCallback(async () => {
-    const rows = await api<RiderTask[]>('/tasks');
-    setTasks(rows);
-  }, []);
+  const {data, initialLoading, reload} = useAsyncResource<RiderTask[]>(
+    (signal) => api<RiderTask[]>('/tasks', 'GET', undefined, {signal}),
+    [refreshSignal],
+    {
+      errorMessage: '加载配送任务失败',
+      onBusyChange,
+    },
+  );
 
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadTasks()
-      .catch((e) => {
-        if (active) notify(e instanceof Error ? e.message : '加载配送任务失败', 'error');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadTasks, refreshSignal, notify, onBusyChange]);
+  const tasks = data ?? [];
 
   const activeTasks = useMemo(
     () => tasks.filter((t) => t.status === 'ASSIGNED' || t.status === 'PICKED'),
@@ -88,11 +75,11 @@ export function TasksPage({
               : '已上报配送异常',
           action === 'EXCEPTION' ? 'warning' : 'success',
         );
-        await loadTasks();
+        await reload();
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', 'error');
-      await loadTasks();
+      await reload();
     } finally {
       setBusyTaskId(null);
     }
@@ -113,7 +100,6 @@ export function TasksPage({
 
   return (
     <div className="space-y-5">
-      {/* Segmented Tabs */}
       <div className="inline-flex rounded-2xl bg-parchment border border-stone-line p-1 gap-1">
         <button
           type="button"
@@ -186,7 +172,7 @@ export function TasksPage({
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyText(t.shop_phone!, '商家电话')}
+                            onClick={() => void copyText(t.shop_phone!, '商家电话')}
                             className="text-ink-muted hover:text-brand p-1"
                             aria-label="复制商家电话"
                           >
@@ -206,7 +192,7 @@ export function TasksPage({
                           {t.phone && (
                             <button
                               type="button"
-                              onClick={() => copyText(t.phone!, '收件人电话')}
+                              onClick={() => void copyText(t.phone!, '收件人电话')}
                               className="text-ink-muted hover:text-brand p-1"
                               aria-label="复制收件人电话"
                             >
@@ -223,7 +209,7 @@ export function TasksPage({
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyText(t.address!, '收货地址')}
+                            onClick={() => void copyText(t.address!, '收货地址')}
                             className="text-ink-muted hover:text-brand p-1 shrink-0"
                             aria-label="复制收货地址"
                           >
@@ -253,7 +239,7 @@ export function TasksPage({
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => handleAction(t, 'PICK')}
+                        onClick={() => void handleAction(t, 'PICK')}
                         className="btn-primary flex-1"
                       >
                         <PackageCheck className="w-4 h-4" />
@@ -265,7 +251,7 @@ export function TasksPage({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => handleAction(t, 'DELIVER')}
+                          onClick={() => void handleAction(t, 'DELIVER')}
                           className="btn-primary flex-1"
                         >
                           <CheckCircle2 className="w-4 h-4" />
@@ -274,7 +260,7 @@ export function TasksPage({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => handleAction(t, 'EXCEPTION')}
+                          onClick={() => void handleAction(t, 'EXCEPTION')}
                           className="btn-danger"
                         >
                           <AlertTriangle className="w-4 h-4" />

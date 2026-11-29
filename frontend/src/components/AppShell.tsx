@@ -15,9 +15,9 @@ import {
 import {useState, type ReactNode} from 'react';
 import {ROLE_META} from '../lib/format';
 import {ROLE_MENUS} from '../lib/router';
-import type {Actor} from '../types/api';
+import type {Actor, RouteView} from '../types/api';
 
-const VIEW_ICONS: Record<string, typeof Store> = {
+const VIEW_ICONS: Record<RouteView, typeof Store> = {
   browse: UtensilsCrossed,
   checkout: ShoppingBag,
   orders: ClipboardList,
@@ -34,16 +34,18 @@ export function AppShell({
   activeView,
   title,
   refreshing,
+  cartCount = 0,
   onNavigate,
   onRefresh,
   onLogout,
   children,
 }: {
   actor: Actor;
-  activeView: string;
+  activeView: RouteView;
   title: string;
   refreshing: boolean;
-  onNavigate: (view: string) => void;
+  cartCount?: number;
+  onNavigate: (view: RouteView) => void;
   onRefresh: () => void;
   onLogout: () => void;
   children: ReactNode;
@@ -80,8 +82,9 @@ export function AppShell({
 
       <nav className="flex-1 px-3 py-4 space-y-1">
         {menus.map((item) => {
-          const Icon = VIEW_ICONS[item.view] ?? ClipboardList;
+          const Icon = VIEW_ICONS[item.view];
           const active = item.view === activeView;
+          const showBadge = item.view === 'checkout' && cartCount > 0;
           return (
             <button
               key={item.view}
@@ -97,7 +100,12 @@ export function AppShell({
               }`}
             >
               <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-brand' : 'text-ink-muted'}`} />
-              <span>{item.title}</span>
+              <span className="flex-1 text-left truncate">{item.title}</span>
+              {showBadge && (
+                <span className="rounded-full bg-brand text-white px-2 py-0.5 text-[11px] font-semibold tabular leading-none">
+                  {cartCount}
+                </span>
+              )}
             </button>
           );
         })}

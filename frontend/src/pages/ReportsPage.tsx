@@ -1,9 +1,10 @@
 import {BarChart3, ChevronLeft, ChevronRight, FileText} from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useMemo, useState, type FormEvent} from 'react';
 import {PageSkeleton} from '../components/EmptyState';
 import {FundBreakdownBar, OrderStatusChart} from '../components/MiniCharts';
 import {StatusBadge} from '../components/StatusBadge';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api, qs} from '../lib/api';
 import {formatDateTime, formatMoney, labelOf, parseBeijingInputToMs} from '../lib/format';
 import type {AuditLog, Shop, StatisticsGroup} from '../types/api';
@@ -26,6 +27,38 @@ interface LogFilter {
 const EMPTY_STAT: StatFilter = {shop: '', from: '', until: ''};
 const EMPTY_LOG: LogFilter = {operator: '', order: '', action: '', from: '', until: '', offset: 0};
 
+const ACTION_SUGGESTIONS = [
+  'PLACE',
+  'ACCEPT',
+  'REJECT',
+  'COOK',
+  'READY',
+  'ASSIGN',
+  'PICK',
+  'DELIVER',
+  'CONFIRM',
+  'CANCEL',
+  'TIMEOUT',
+  'REQUEST_CANCEL',
+  'APPROVE',
+  'DECLINE',
+  'EXCEPTION',
+  'RESTORE',
+  'ABORT',
+  'REFUND',
+  'RETRY_REFUND',
+  'SAVE_SHOP',
+  'SAVE_DISH',
+  'CLOSE',
+  'CREATE_ACCOUNT',
+  'ACCOUNT_ACCESS',
+];
+
+interface StatsPayload {
+  shops: Shop[];
+  groups: StatisticsGroup[];
+}
+
 export function ReportsPage({
   refreshSignal,
   onBusyChange,
@@ -35,72 +68,56 @@ export function ReportsPage({
 }) {
   const {notify} = useToast();
 
-  const [shops, setShops] = useState<Shop[]>([]);
-  const [groups, setGroups] = useState<StatisticsGroup[]>([]);
-  const [logs, setLogs] = useState<AuditLog[]>([]);
-
   const [statDraft, setStatDraft] = useState<StatFilter>(EMPTY_STAT);
   const [statApplied, setStatApplied] = useState<StatFilter>(EMPTY_STAT);
 
   const [logDraft, setLogDraft] = useState<LogFilter>(EMPTY_LOG);
   const [logApplied, setLogApplied] = useState<LogFilter>(EMPTY_LOG);
 
-  const [initialLoading, setInitialLoading] = useState(true);
-
-  const loadStatistics = useCallback(async (f: StatFilter) => {
-    const query = qs({
-      shop: f.shop,
-      from: parseBeijingInputToMs(f.from),
-      until: parseBeijingInputToMs(f.until),
-    });
-    const [shopRows, statRows] = await Promise.all([
-      api<Shop[]>('/shops'),
-      api<StatisticsGroup[]>('/statistics' + (query ? '?' + query : '')),
-    ]);
-    setShops(shopRows);
-    setGroups(statRows);
-  }, []);
-
-  const loadLogs = useCallback(async (f: LogFilter) => {
-    const query = qs({
-      operator: f.operator.trim(),
-      order: f.order.trim(),
-      action: f.action.trim(),
-      from: parseBeijingInputToMs(f.from),
-      until: parseBeijingInputToMs(f.until),
-      offset: f.offset > 0 ? f.offset : undefined,
-    });
-    const rows = await api<AuditLog[]>('/logs' + (query ? '?' + query : ''));
-    setLogs(rows);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadStatistics(statApplied)
-      .catch((e) => {
-        if (active) notify(e instanceof Error ? e.message : '加载资金统计失败', 'error');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
-        }
+  const {data: statsData, initialLoading} = useAsyncResource<StatsPayload>(
+    async (signal) => {
+      const query = qs({
+        shop: statApplied.shop,
+        from: parseBeijingInputToMs(statApplied.from),
+        until: parseBeijingInputToMs(statApplied.until),
       });
-    return () => {
-      active = false;
-    };
-  }, [statApplied, refreshSignal, loadStatistics, notify, onBusyChange]);
+      const [shops, groups] = await Promise.all([
+        api<Shop[]>('/shops', 'GET', undefined, {signal}),
+        api<StatisticsGroup[]>('/statistics' + (query ? '?' + query : ''), 'GET', undefined, {
+          signal,
+        }),
+      ]);
+      return {shops, groups};
+    },
+    [statApplied, refreshSignal],
+    {
+      errorMessage: '加载资金统计失败',
+      onBusyChange,
+    },
+  );
 
-  useEffect(() => {
-    let active = true;
-    loadLogs(logApplied).catch((e) => {
-      if (active) notify(e instanceof Error ? e.message : '加载审计日志失败', 'error');
-    });
-    return () => {
-      active = false;
-    };
-  }, [logApplied, refreshSignal, loadLogs, notify]);
+  const {data: logsData} = useAsyncResource<AuditLog[]>(
+    async (signal) => {
+      const query = qs({
+        operator: logApplied.operator.trim(),
+        order: logApplied.order.trim(),
+        action: logApplied.action.trim(),
+        from: parseBeijingInputToMs(logApplied.from),
+        until: parseBeijingInputToMs(logApplied.until),
+        offset: logApplied.offset > 0 ? logApplied.offset : undefined,
+      });
+      return api<AuditLog[]>('/logs' + (query ? '?' + query : ''), 'GET', undefined, {signal});
+    },
+    [logApplied, refreshSignal],
+    {
+      errorMessage: '加载审计日志失败',
+      onBusyChange,
+    },
+  );
+
+  const shops = statsData?.shops ?? [];
+  const groups = statsData?.groups ?? [];
+  const logs = logsData ?? [];
 
   const totals = useMemo(() => {
     const sum = (key: keyof Omit<StatisticsGroup, 'status'>) =>
@@ -116,13 +133,25 @@ export function ReportsPage({
     };
   }, [groups]);
 
+  const validateTimeRange = (from: string, until: string): boolean => {
+    const fromMs = parseBeijingInputToMs(from);
+    const untilMs = parseBeijingInputToMs(until);
+    if (fromMs !== undefined && untilMs !== undefined && fromMs >= untilMs) {
+      notify('起始时间必须早于截止时间', 'warning');
+      return false;
+    }
+    return true;
+  };
+
   const submitStat = (e: FormEvent) => {
     e.preventDefault();
+    if (!validateTimeRange(statDraft.from, statDraft.until)) return;
     setStatApplied({...statDraft});
   };
 
   const submitLogs = (e: FormEvent) => {
     e.preventDefault();
+    if (!validateTimeRange(logDraft.from, logDraft.until)) return;
     setLogApplied({...logDraft, offset: 0});
   };
 
@@ -148,7 +177,6 @@ export function ReportsPage({
 
   return (
     <div className="space-y-6">
-      {/* Financial Statistics & Charts */}
       <section className="editorial-card p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -162,7 +190,10 @@ export function ReportsPage({
           </div>
         </div>
 
-        <form onSubmit={submitStat} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        <form
+          onSubmit={submitStat}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+        >
           <div>
             <label className="block text-[11px] font-medium text-ink-muted mb-1">店铺</label>
             <select
@@ -219,7 +250,6 @@ export function ReportsPage({
           </div>
         </form>
 
-        {/* KPI Cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
           {kpis.map((item) => (
             <div
@@ -236,7 +266,6 @@ export function ReportsPage({
           ))}
         </div>
 
-        {/* Visual Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2">
           <div className="lg:col-span-7 rounded-2xl bg-canvas border border-stone-subtle p-4">
             <OrderStatusChart groups={groups} />
@@ -253,7 +282,6 @@ export function ReportsPage({
         </div>
       </section>
 
-      {/* Audit Logs */}
       <section className="editorial-card overflow-hidden">
         <div className="p-5 border-b border-stone-subtle space-y-4">
           <div className="flex items-center gap-2.5">
@@ -294,11 +322,19 @@ export function ReportsPage({
               <label className="block text-[11px] font-medium text-ink-muted mb-1">动作代码</label>
               <input
                 type="text"
+                list="audit-action-options"
                 className="editorial-input h-9 text-xs font-mono"
                 placeholder="如 ACCEPT"
                 value={logDraft.action}
                 onChange={(e) => setLogDraft((d) => ({...d, action: e.target.value}))}
               />
+              <datalist id="audit-action-options">
+                {ACTION_SUGGESTIONS.map((code) => (
+                  <option key={code} value={code}>
+                    {labelOf(code)}
+                  </option>
+                ))}
+              </datalist>
             </div>
             <div>
               <label className="block text-[11px] font-medium text-ink-muted mb-1">
@@ -385,7 +421,10 @@ export function ReportsPage({
                       <span className="font-medium text-ink">{labelOf(l.action)}</span>
                       <span className="ml-1 font-mono text-[10px] text-ink-muted">{l.action}</span>
                     </td>
-                    <td className="px-3 py-3 text-ink-secondary max-w-[220px] truncate" title={`${l.before_state || '—'} → ${l.after_state || '—'}`}>
+                    <td
+                      className="px-3 py-3 text-ink-secondary max-w-[220px] truncate"
+                      title={`${l.before_state || '—'} → ${l.after_state || '—'}`}
+                    >
                       {l.before_state ? labelOf(l.before_state) : '—'} →{' '}
                       {l.after_state ? labelOf(l.after_state) : '—'}
                     </td>
@@ -399,7 +438,10 @@ export function ReportsPage({
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3 font-mono text-[11px] text-ink-muted max-w-[160px] truncate" title={l.request_no}>
+                    <td
+                      className="px-4 py-3 font-mono text-[11px] text-ink-muted max-w-[160px] truncate"
+                      title={l.request_no}
+                    >
                       {l.request_no || '—'}
                     </td>
                   </tr>

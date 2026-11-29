@@ -8,7 +8,7 @@ import {
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useMemo, useState} from 'react';
 import {Countdown} from '../components/Countdown';
 import {PageSkeleton} from '../components/EmptyState';
 import {OrderStepper} from '../components/OrderStepper';
@@ -17,10 +17,22 @@ import {Timeline} from '../components/Timeline';
 import {useAuth} from '../context/AuthContext';
 import {useDialog} from '../context/DialogContext';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api} from '../lib/api';
-import {asBool, formatDateTime, formatMoney} from '../lib/format';
+import {formatDateTime, formatMoney} from '../lib/format';
+import {
+  normalizeAdminUser,
+  normalizeOrderDetail,
+  type RawAdminUser,
+  type RawOrderDetail,
+} from '../lib/normalizers';
 import {executeOrderAction} from '../lib/orderActions';
-import type {AdminUser, OrderDetail} from '../types/api';
+import type {AdminUser, OrderAction, OrderDetail, OrderListView} from '../types/api';
+
+interface DetailPayload {
+  order: OrderDetail;
+  users: AdminUser[];
+}
 
 export function OrderDetailPage({
   view,
@@ -29,7 +41,7 @@ export function OrderDetailPage({
   onGo,
   onBusyChange,
 }: {
-  view: 'orders' | 'board' | 'dispatch';
+  view: OrderListView;
   orderId: string;
   refreshSignal: number;
   onGo: (route: string) => void;
@@ -39,57 +51,58 @@ export function OrderDetailPage({
   const {notify} = useToast();
   const dialogs = useDialog();
 
-  const [order, setOrder] = useState<OrderDetail | null>(null);
-  const [users, setUsers] = useState<AdminUser[]>([]);
   const [selectedRiderId, setSelectedRiderId] = useState<string>('');
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
   const [acting, setActing] = useState(false);
+  const [deadlineExpired, setDeadlineExpired] = useState(false);
 
-  const loadDetail = useCallback(async () => {
-    setLoadError('');
-    const [detail, userList] = await Promise.all([
-      api<OrderDetail>('/orders/' + encodeURIComponent(orderId)),
-      actor?.role === 'ADMIN' ? api<AdminUser[]>('/admin/users') : Promise.resolve<AdminUser[]>([]),
-    ]);
-    setOrder(detail);
-    setUsers(userList);
-    if (actor?.role === 'ADMIN') {
-      const activeRiders = userList.filter((u) => u.role === 'RIDER' && asBool(u.enabled));
-      setSelectedRiderId((prev) =>
-        prev && activeRiders.some((r) => String(r.id) === prev)
-          ? prev
-          : activeRiders[0]
-            ? String(activeRiders[0].id)
-            : '',
-      );
-    }
-  }, [orderId, actor?.role]);
-
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadDetail()
-      .catch((e) => {
-        if (active) setLoadError(e instanceof Error ? e.message : '读取订单详情失败');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
+  const {data, initialLoading, error: loadError, reload} = useAsyncResource<DetailPayload>(
+    async (signal) => {
+      const [rawDetail, rawUsers] = await Promise.all([
+        api<RawOrderDetail>('/orders/' + encodeURIComponent(orderId), 'GET', undefined, {signal}),
+        actor?.role === 'ADMIN'
+          ? api<RawAdminUser[]>('/admin/users', 'GET', undefined, {signal})
+          : Promise.resolve<RawAdminUser[]>([]),
+      ]);
+      return {
+        order: normalizeOrderDetail(rawDetail),
+        users: rawUsers.map(normalizeAdminUser),
+      };
+    },
+    [orderId, actor?.role, refreshSignal],
+    {
+      errorMessage: '读取订单详情失败',
+      silentError: true,
+      onBusyChange,
+      onSuccess: ({order, users}) => {
+        setDeadlineExpired(Date.now() >= order.deadline);
+        if (actor?.role === 'ADMIN') {
+          const activeRiders = users.filter((u) => u.role === 'RIDER' && u.enabled);
+          setSelectedRiderId((prev) =>
+            prev && activeRiders.some((r) => String(r.id) === prev)
+              ? prev
+              : activeRiders[0]
+                ? String(activeRiders[0].id)
+                : '',
+          );
         }
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadDetail, refreshSignal, onBusyChange]);
+      },
+    },
+  );
+
+  const order = data?.order ?? null;
+  const users = data?.users ?? [];
 
   const enabledRiders = useMemo(
-    () => users.filter((u) => u.role === 'RIDER' && asBool(u.enabled)),
+    () => users.filter((u) => u.role === 'RIDER' && u.enabled),
     [users],
   );
 
-  const runAction = async (action: string, extra?: {riderId?: number | null}) => {
+  const handleCountdownExpire = useCallback(() => {
+    setDeadlineExpired(true);
+    void reload();
+  }, [reload]);
+
+  const runAction = async (action: OrderAction, extra?: {riderId?: number | null}) => {
     if (!actor || !order || acting) return;
     setActing(true);
     try {
@@ -103,11 +116,11 @@ export function OrderDetailPage({
       });
       if (done) {
         notify('订单状态已更新', 'success');
-        await loadDetail();
+        await reload();
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', 'error');
-      await loadDetail();
+      await reload();
     } finally {
       setActing(false);
     }
@@ -124,7 +137,7 @@ export function OrderDetailPage({
         </button>
         <div className="editorial-card p-8 text-center space-y-3">
           <p className="text-sm font-semibold text-crimson">{loadError || '未找到订单'}</p>
-          <button type="button" onClick={() => void loadDetail()} className="btn-primary btn-sm">
+          <button type="button" onClick={() => void reload()} className="btn-primary btn-sm">
             重试读取
           </button>
         </div>
@@ -158,7 +171,7 @@ export function OrderDetailPage({
               <StatusBadge code={order.status} />
               {order.refund_status && <StatusBadge code={order.refund_status} refund />}
               {s === 'WAITING' && (
-                <Countdown deadline={order.deadline} onExpire={() => void loadDetail()} />
+                <Countdown deadline={order.deadline} onExpire={handleCountdownExpire} />
               )}
             </div>
             <p className="text-xs text-ink-muted font-mono break-all">订单号：{order.order_no}</p>
@@ -181,7 +194,6 @@ export function OrderDetailPage({
 
       {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column: Address, Items, Payment/Refund, Cancel Requests */}
         <div className="lg:col-span-7 space-y-5">
           {/* Delivery Contact */}
           <section className="editorial-card p-5 space-y-2.5">
@@ -297,7 +309,6 @@ export function OrderDetailPage({
 
         {/* Right Column: Action Workbench, Delivery Tasks, Timeline */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Role Action Panel */}
           <section className="editorial-card p-5 space-y-4">
             <h3 className="text-sm font-semibold text-ink">订单操作台</h3>
 
@@ -307,7 +318,7 @@ export function OrderDetailPage({
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() => runAction('CANCEL')}
+                    onClick={() => void runAction('CANCEL')}
                     className="btn-danger"
                   >
                     直接取消订单
@@ -317,7 +328,7 @@ export function OrderDetailPage({
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() => runAction('REQUEST_CANCEL')}
+                    onClick={() => void runAction('REQUEST_CANCEL')}
                     className="btn-secondary"
                   >
                     申请取消订单
@@ -327,7 +338,7 @@ export function OrderDetailPage({
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() => runAction('CONFIRM')}
+                    onClick={() => void runAction('CONFIRM')}
                     className="btn-primary"
                   >
                     确认收货
@@ -343,11 +354,11 @@ export function OrderDetailPage({
               <div className="flex flex-wrap gap-2.5">
                 {s === 'WAITING' && (
                   <>
-                    {Date.now() < order.deadline && (
+                    {!deadlineExpired && (
                       <button
                         type="button"
                         disabled={acting}
-                        onClick={() => runAction('ACCEPT')}
+                        onClick={() => void runAction('ACCEPT')}
                         className="btn-primary"
                       >
                         立即接单
@@ -356,7 +367,7 @@ export function OrderDetailPage({
                     <button
                       type="button"
                       disabled={acting}
-                      onClick={() => runAction('REJECT')}
+                      onClick={() => void runAction('REJECT')}
                       className="btn-danger"
                     >
                       拒单
@@ -368,7 +379,7 @@ export function OrderDetailPage({
                     <button
                       type="button"
                       disabled={acting}
-                      onClick={() => runAction('COOK')}
+                      onClick={() => void runAction('COOK')}
                       className="btn-primary"
                     >
                       开始制作
@@ -378,7 +389,7 @@ export function OrderDetailPage({
                         <button
                           type="button"
                           disabled={acting}
-                          onClick={() => runAction('APPROVE')}
+                          onClick={() => void runAction('APPROVE')}
                           className="btn-danger"
                         >
                           同意取消
@@ -386,7 +397,7 @@ export function OrderDetailPage({
                         <button
                           type="button"
                           disabled={acting}
-                          onClick={() => runAction('DECLINE')}
+                          onClick={() => void runAction('DECLINE')}
                           className="btn-secondary"
                         >
                           驳回取消申请
@@ -399,7 +410,7 @@ export function OrderDetailPage({
                   <button
                     type="button"
                     disabled={acting}
-                    onClick={() => runAction('READY')}
+                    onClick={() => void runAction('READY')}
                     className="btn-primary"
                   >
                     备餐完成
@@ -440,7 +451,7 @@ export function OrderDetailPage({
                           type="button"
                           disabled={acting || !selectedRiderId}
                           onClick={() =>
-                            runAction('ASSIGN', {riderId: Number(selectedRiderId)})
+                            void runAction('ASSIGN', {riderId: Number(selectedRiderId)})
                           }
                           className="btn-primary shrink-0"
                         >
@@ -456,7 +467,7 @@ export function OrderDetailPage({
                     <button
                       type="button"
                       disabled={acting}
-                      onClick={() => runAction('RESTORE')}
+                      onClick={() => void runAction('RESTORE')}
                       className="btn-primary"
                     >
                       恢复待配送
@@ -466,7 +477,7 @@ export function OrderDetailPage({
                     <button
                       type="button"
                       disabled={acting}
-                      onClick={() => runAction('ABORT')}
+                      onClick={() => void runAction('ABORT')}
                       className="btn-danger"
                     >
                       终止履约并退款
@@ -476,7 +487,7 @@ export function OrderDetailPage({
                     <button
                       type="button"
                       disabled={acting}
-                      onClick={() => runAction('RETRY_REFUND')}
+                      onClick={() => void runAction('RETRY_REFUND')}
                       className="btn-soft"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
@@ -495,7 +506,6 @@ export function OrderDetailPage({
             )}
           </section>
 
-          {/* Delivery Tasks */}
           {order.tasks.length > 0 && (
             <section className="editorial-card p-5 space-y-3">
               <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
@@ -528,7 +538,6 @@ export function OrderDetailPage({
             </section>
           )}
 
-          {/* Fulfillment Timeline */}
           <section className="editorial-card p-5 space-y-4">
             <h3 className="text-sm font-semibold text-ink">履约时间线</h3>
             <Timeline events={order.events} />

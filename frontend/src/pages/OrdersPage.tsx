@@ -6,16 +6,16 @@ import {
   Filter,
   Search,
 } from 'lucide-react';
-import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import {useCallback, useState, type FormEvent} from 'react';
 import {Countdown} from '../components/Countdown';
 import {EmptyState, PageSkeleton} from '../components/EmptyState';
 import {StatusBadge} from '../components/StatusBadge';
 import {useAuth} from '../context/AuthContext';
 import {useDialog} from '../context/DialogContext';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api, qs} from '../lib/api';
 import {
-  asBool,
   formatDateTime,
   formatMoney,
   labelOf,
@@ -23,8 +23,9 @@ import {
   parseBeijingInputToMs,
   parseYuanToCents,
 } from '../lib/format';
+import {normalizeOrderSummary, type RawOrderSummary} from '../lib/normalizers';
 import {executeOrderAction} from '../lib/orderActions';
-import type {OrderStatus, OrderSummary, Shop} from '../types/api';
+import type {OrderAction, OrderListView, OrderStatus, OrderSummary, Shop} from '../types/api';
 
 interface OrderFilterState {
   shop: string;
@@ -67,13 +68,18 @@ const BOARD_GROUPS: {key: string; title: string; statuses: OrderStatus[]; accent
   },
 ];
 
+interface OrdersPayload {
+  shops: Shop[];
+  orders: OrderSummary[];
+}
+
 export function OrdersPage({
   view,
   refreshSignal,
   onGo,
   onBusyChange,
 }: {
-  view: 'orders' | 'board' | 'dispatch';
+  view: OrderListView;
   refreshSignal: number;
   onGo: (route: string) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -82,50 +88,49 @@ export function OrdersPage({
   const {notify} = useToast();
   const dialogs = useDialog();
 
-  const [shops, setShops] = useState<Shop[]>([]);
-  const [rows, setRows] = useState<OrderSummary[]>([]);
   const [draft, setDraft] = useState<OrderFilterState>(EMPTY_FILTER);
   const [applied, setApplied] = useState<OrderFilterState>(EMPTY_FILTER);
   const [showFilters, setShowFilters] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(true);
   const [busyOrderId, setBusyOrderId] = useState<number | null>(null);
+  const [expiredIds, setExpiredIds] = useState<Set<number>>(() => new Set());
 
-  const loadData = useCallback(async (f: OrderFilterState) => {
-    const query = qs({
-      shop: f.shop,
-      number: f.number.trim(),
-      status: f.status,
-      min: f.minYuan.trim() ? parseYuanToCents(f.minYuan) : undefined,
-      max: f.maxYuan.trim() ? parseYuanToCents(f.maxYuan) : undefined,
-      from: parseBeijingInputToMs(f.from),
-      until: parseBeijingInputToMs(f.until),
-      offset: f.offset > 0 ? f.offset : undefined,
-    });
-    const [shopRows, orderRows] = await Promise.all([
-      api<Shop[]>('/shops'),
-      api<OrderSummary[]>('/orders' + (query ? '?' + query : '')),
-    ]);
-    setShops(shopRows);
-    setRows(orderRows);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadData(applied)
-      .catch((e) => {
-        if (active) notify(e instanceof Error ? e.message : '加载订单列表失败', 'error');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
-        }
+  const {data, initialLoading, reload} = useAsyncResource<OrdersPayload>(
+    async (signal) => {
+      const query = qs({
+        shop: applied.shop,
+        number: applied.number.trim(),
+        status: applied.status,
+        min: applied.minYuan.trim() ? parseYuanToCents(applied.minYuan) : undefined,
+        max: applied.maxYuan.trim() ? parseYuanToCents(applied.maxYuan) : undefined,
+        from: parseBeijingInputToMs(applied.from),
+        until: parseBeijingInputToMs(applied.until),
+        offset: applied.offset > 0 ? applied.offset : undefined,
       });
-    return () => {
-      active = false;
-    };
-  }, [applied, refreshSignal, loadData, notify, onBusyChange]);
+      const [shops, rawOrders] = await Promise.all([
+        api<Shop[]>('/shops', 'GET', undefined, {signal}),
+        api<RawOrderSummary[]>('/orders' + (query ? '?' + query : ''), 'GET', undefined, {signal}),
+      ]);
+      return {shops, orders: rawOrders.map(normalizeOrderSummary)};
+    },
+    [applied, refreshSignal],
+    {
+      errorMessage: '加载订单列表失败',
+      onBusyChange,
+      onSuccess: () => setExpiredIds(new Set()),
+    },
+  );
+
+  const shops = data?.shops ?? [];
+  const rows = data?.orders ?? [];
+
+  const markExpired = useCallback((orderId: number) => {
+    setExpiredIds((prev) => {
+      if (prev.has(orderId)) return prev;
+      const next = new Set(prev);
+      next.add(orderId);
+      return next;
+    });
+  }, []);
 
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
@@ -143,7 +148,18 @@ export function OrdersPage({
       notify('最低金额不能高于最高金额', 'warning');
       return;
     }
+    const fromMs = parseBeijingInputToMs(draft.from);
+    const untilMs = parseBeijingInputToMs(draft.until);
+    if (fromMs !== undefined && untilMs !== undefined && fromMs >= untilMs) {
+      notify('起始时间必须早于截止时间', 'warning');
+      return;
+    }
     setApplied({...draft, offset: 0});
+  };
+
+  const applyImmediateField = (patch: Partial<Pick<OrderFilterState, 'status' | 'shop'>>) => {
+    setDraft((d) => ({...d, ...patch, offset: 0}));
+    setApplied((prev) => ({...prev, ...patch, offset: 0}));
   };
 
   const resetFilter = () => {
@@ -151,7 +167,7 @@ export function OrdersPage({
     setApplied(EMPTY_FILTER);
   };
 
-  const quickMerchantAction = async (order: OrderSummary, action: string) => {
+  const quickMerchantAction = async (order: OrderSummary, action: OrderAction) => {
     if (!actor || busyOrderId !== null) return;
     setBusyOrderId(order.id);
     try {
@@ -163,12 +179,15 @@ export function OrdersPage({
         dialogs,
       });
       if (done) {
-        notify(`订单 #${order.id} 已执行「${action === 'READY' ? '备餐完成' : labelOf(action)}」`, 'success');
-        await loadData(applied);
+        notify(
+          `订单 #${order.id} 已执行「${action === 'READY' ? '备餐完成' : labelOf(action)}」`,
+          'success',
+        );
+        await reload();
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', 'error');
-      await loadData(applied);
+      await reload();
     } finally {
       setBusyOrderId(null);
     }
@@ -187,9 +206,9 @@ export function OrdersPage({
   if (initialLoading) return <PageSkeleton cards={3} />;
 
   const renderOrderCard = (o: OrderSummary, compact = false) => {
-    const pendingCancel = asBool(o.pending_cancel);
     const busy = busyOrderId === o.id;
-    const canAccept = view === 'board' && o.status === 'WAITING' && Date.now() < o.deadline;
+    const isExpired = expiredIds.has(o.id) || Date.now() >= o.deadline;
+    const canAccept = view === 'board' && o.status === 'WAITING' && !isExpired;
     const canCook = view === 'board' && o.status === 'ACCEPTED';
     const canReady = view === 'board' && o.status === 'COOKING';
 
@@ -197,7 +216,7 @@ export function OrdersPage({
       <article
         key={o.id}
         className={`editorial-card p-4 flex flex-col justify-between gap-3 transition-all hover:border-stone-hover hover:shadow-lift ${
-          pendingCancel ? 'ring-1 ring-amberwarm-border' : ''
+          o.pending_cancel ? 'ring-1 ring-amberwarm-border' : ''
         }`}
       >
         <div className="space-y-2">
@@ -218,9 +237,15 @@ export function OrdersPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {o.status === 'WAITING' && <Countdown deadline={o.deadline} compact={compact} />}
+            {o.status === 'WAITING' && (
+              <Countdown
+                deadline={o.deadline}
+                compact={compact}
+                onExpire={() => markExpired(o.id)}
+              />
+            )}
             {o.refund_status && <StatusBadge code={o.refund_status} refund />}
-            {pendingCancel && (
+            {o.pending_cancel && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amberwarm-soft text-amberwarm border border-amberwarm-border px-2.5 py-0.5 text-xs font-medium">
                 <AlertCircle className="w-3 h-3" />
                 取消申请待审
@@ -235,7 +260,7 @@ export function OrdersPage({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => quickMerchantAction(o, 'ACCEPT')}
+                onClick={() => void quickMerchantAction(o, 'ACCEPT')}
                 className="btn-primary btn-sm"
               >
                 接单
@@ -245,7 +270,7 @@ export function OrdersPage({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => quickMerchantAction(o, 'COOK')}
+                onClick={() => void quickMerchantAction(o, 'COOK')}
                 className="btn-primary btn-sm"
               >
                 开始制作
@@ -255,7 +280,7 @@ export function OrdersPage({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => quickMerchantAction(o, 'READY')}
+                onClick={() => void quickMerchantAction(o, 'READY')}
                 className="btn-primary btn-sm"
               >
                 备餐完成
@@ -276,7 +301,6 @@ export function OrdersPage({
 
   return (
     <div className="space-y-5">
-      {/* Compact Filter Bar */}
       <section className="editorial-card p-4 space-y-3">
         <form onSubmit={handleSearch} className="space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -294,11 +318,7 @@ export function OrdersPage({
             <select
               className="editorial-input w-auto min-w-[140px]"
               value={draft.status}
-              onChange={(e) => {
-                const next = {...draft, status: e.target.value, offset: 0};
-                setDraft(next);
-                setApplied(next);
-              }}
+              onChange={(e) => applyImmediateField({status: e.target.value})}
             >
               <option value="">全部状态</option>
               {ORDER_STATES.map((s) => (
@@ -312,11 +332,7 @@ export function OrdersPage({
               <select
                 className="editorial-input w-auto min-w-[140px]"
                 value={draft.shop}
-                onChange={(e) => {
-                  const next = {...draft, shop: e.target.value, offset: 0};
-                  setDraft(next);
-                  setApplied(next);
-                }}
+                onChange={(e) => applyImmediateField({shop: e.target.value})}
               >
                 <option value="">全部店铺</option>
                 {shops.map((s) => (
@@ -402,7 +418,6 @@ export function OrdersPage({
         </form>
       </section>
 
-      {/* Empty State vs Board / Card Grid */}
       {rows.length === 0 ? (
         <EmptyState
           icon={<ClipboardList className="w-5 h-5" />}
@@ -444,7 +459,6 @@ export function OrdersPage({
         </div>
       )}
 
-      {/* Pagination */}
       {(applied.offset > 0 || rows.length === 50) && (
         <div className="flex items-center justify-between pt-2">
           <span className="text-xs text-ink-muted tabular">

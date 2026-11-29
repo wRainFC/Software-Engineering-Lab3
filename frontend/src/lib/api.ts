@@ -10,6 +10,12 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  return false;
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null) {
@@ -20,10 +26,15 @@ export async function api<T = unknown>(
   path: string,
   method: 'GET' | 'POST' | 'DELETE' = 'GET',
   data?: unknown,
-  options?: {suppressAuthEvent?: boolean},
+  options?: {suppressAuthEvent?: boolean; signal?: AbortSignal},
 ): Promise<T> {
   const headers: Record<string, string> = {'X-Requested-With': 'delivery'};
-  const init: RequestInit = {method, headers, credentials: 'same-origin'};
+  const init: RequestInit = {
+    method,
+    headers,
+    credentials: 'same-origin',
+    signal: options?.signal,
+  };
   if (data !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(data);
@@ -31,10 +42,21 @@ export async function api<T = unknown>(
   let res: Response;
   try {
     res = await fetch('/api' + path, init);
-  } catch {
+  } catch (err) {
+    if (isAbortError(err) || options?.signal?.aborted) {
+      throw err;
+    }
     throw new ApiError('网络连接异常，请稍后重试');
   }
-  const raw = await res.text();
+  let raw: string;
+  try {
+    raw = await res.text();
+  } catch (err) {
+    if (isAbortError(err) || options?.signal?.aborted) {
+      throw err;
+    }
+    throw new ApiError('响应中断，请刷新查询结果', res.status);
+  }
   let value: unknown = null;
   if (raw) {
     try {

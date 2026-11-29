@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -51,14 +52,27 @@ export function Modal({
   children: ReactNode;
   maxWidth?: string;
 }) {
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -72,11 +86,14 @@ export function Modal({
       <div
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
         className={`animate-fade-in w-full ${maxWidth} rounded-2xl bg-ivory border border-stone-line shadow-modal overflow-hidden`}
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-3 border-b border-stone-subtle">
           <div>
-            <h3 className="text-base font-semibold text-ink">{title}</h3>
+            <h3 id={titleId} className="text-base font-semibold text-ink">
+              {title}
+            </h3>
             {subtitle && <p className="text-xs text-ink-secondary mt-0.5">{subtitle}</p>}
           </div>
           <button
@@ -99,37 +116,65 @@ type PendingDialog =
   | {kind: 'prompt'; opts: PromptOptions; resolve: (v: string | null) => void};
 
 export function DialogProvider({children}: {children: ReactNode}) {
+  const queueRef = useRef<PendingDialog[]>([]);
   const [dialog, setDialog] = useState<PendingDialog | null>(null);
   const [inputVal, setInputVal] = useState('');
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  const enqueue = useCallback((entry: PendingDialog) => {
+    queueRef.current.push(entry);
+    if (queueRef.current.length === 1) {
+      setDialog(entry);
+    }
+  }, []);
+
+  const shiftQueue = useCallback((): PendingDialog | undefined => {
+    const current = queueRef.current.shift();
+    setDialog(queueRef.current[0] ?? null);
+    return current;
+  }, []);
+
   useEffect(() => {
     if (dialog?.kind === 'prompt') {
       setInputVal('');
       setError('');
-      window.setTimeout(() => inputRef.current?.focus(), 30);
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
+      return () => window.clearTimeout(timer);
     }
   }, [dialog]);
 
-  const confirm = useCallback((opts: ConfirmOptions) => {
-    return new Promise<boolean>((resolve) => {
-      setDialog({kind: 'confirm', opts, resolve});
-    });
-  }, []);
+  const confirm = useCallback(
+    (opts: ConfirmOptions) => {
+      return new Promise<boolean>((resolve) => {
+        enqueue({kind: 'confirm', opts, resolve});
+      });
+    },
+    [enqueue],
+  );
 
-  const prompt = useCallback((opts: PromptOptions) => {
-    return new Promise<string | null>((resolve) => {
-      setDialog({kind: 'prompt', opts, resolve});
-    });
-  }, []);
+  const prompt = useCallback(
+    (opts: PromptOptions) => {
+      return new Promise<string | null>((resolve) => {
+        enqueue({kind: 'prompt', opts, resolve});
+      });
+    },
+    [enqueue],
+  );
 
-  const closeDialog = () => {
-    if (!dialog) return;
-    if (dialog.kind === 'confirm') dialog.resolve(false);
-    else dialog.resolve(null);
-    setDialog(null);
-  };
+  const closeDialog = useCallback(() => {
+    const current = shiftQueue();
+    if (!current) return;
+    if (current.kind === 'confirm') current.resolve(false);
+    else current.resolve(null);
+  }, [shiftQueue]);
+
+  const acceptConfirm = useCallback(() => {
+    const current = shiftQueue();
+    if (current?.kind === 'confirm') {
+      current.resolve(true);
+    }
+  }, [shiftQueue]);
 
   const handlePromptSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -143,20 +188,17 @@ export function DialogProvider({children}: {children: ReactNode}) {
       setError(`最多 ${dialog.opts.maxLength} 字`);
       return;
     }
-    dialog.resolve(trimmed);
-    setDialog(null);
+    const current = shiftQueue();
+    if (current?.kind === 'prompt') {
+      current.resolve(trimmed);
+    }
   };
 
   return (
     <DialogContext.Provider value={{confirm, prompt}}>
       {children}
       {dialog?.kind === 'confirm' && (
-        <Modal
-          open
-          title={dialog.opts.title}
-          onClose={closeDialog}
-          maxWidth="max-w-md"
-        >
+        <Modal open title={dialog.opts.title} onClose={closeDialog} maxWidth="max-w-md">
           {dialog.opts.description && (
             <p className="text-sm text-ink-secondary leading-relaxed">{dialog.opts.description}</p>
           )}
@@ -167,10 +209,7 @@ export function DialogProvider({children}: {children: ReactNode}) {
             <button
               type="button"
               className={dialog.opts.danger ? 'btn-danger-solid' : 'btn-primary'}
-              onClick={() => {
-                dialog.resolve(true);
-                setDialog(null);
-              }}
+              onClick={acceptConfirm}
             >
               {dialog.opts.confirmLabel ?? '确认'}
             </button>

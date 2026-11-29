@@ -1,5 +1,5 @@
 import {Clock} from 'lucide-react';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 
 export function Countdown({
   deadline,
@@ -11,17 +11,32 @@ export function Countdown({
   onExpire?: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  const onExpireRef = useRef(onExpire);
+  const firedRef = useRef(false);
 
   useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  useEffect(() => {
+    const initial = Date.now();
+    setNow(initial);
+    firedRef.current = initial >= deadline;
+    if (initial >= deadline) return;
+
     const id = window.setInterval(() => {
       const t = Date.now();
       setNow(t);
-      if (t >= deadline && onExpire) {
-        onExpire();
+      if (t >= deadline) {
+        window.clearInterval(id);
+        if (!firedRef.current) {
+          firedRef.current = true;
+          onExpireRef.current?.();
+        }
       }
     }, 1000);
     return () => window.clearInterval(id);
-  }, [deadline, onExpire]);
+  }, [deadline]);
 
   const remain = Math.max(0, deadline - now);
   const totalSec = Math.ceil(remain / 1000);

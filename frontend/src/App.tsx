@@ -1,6 +1,7 @@
 import {useCallback, useState} from 'react';
 import {AppShell} from './components/AppShell';
 import {useAuth} from './context/AuthContext';
+import {useCart} from './context/CartContext';
 import {ROLE_MENUS, useHashRoute} from './lib/router';
 import {AdminPage} from './pages/AdminPage';
 import {AuthPage} from './pages/AuthPage';
@@ -14,12 +15,17 @@ import {TasksPage} from './pages/TasksPage';
 
 export function App() {
   const {actor, loading, sessionEpoch, logout} = useAuth();
+  const {cartCount} = useCart();
   const {view, id, go} = useHashRoute(actor?.role ?? null);
   const [refreshSignal, setRefreshSignal] = useState(0);
-  const [refreshing, setRefreshing] = useState(false);
+  const [busyCount, setBusyCount] = useState(0);
 
   const triggerRefresh = useCallback(() => {
     setRefreshSignal((s) => s + 1);
+  }, []);
+
+  const handleBusyChange = useCallback((busy: boolean) => {
+    setBusyCount((c) => Math.max(0, c + (busy ? 1 : -1)));
   }, []);
 
   if (loading) {
@@ -35,7 +41,7 @@ export function App() {
     );
   }
 
-  if (!actor) {
+  if (!actor || !view) {
     return <AuthPage key={sessionEpoch} />;
   }
 
@@ -52,7 +58,7 @@ export function App() {
             orderId={id}
             refreshSignal={refreshSignal}
             onGo={go}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       }
@@ -62,7 +68,7 @@ export function App() {
           view={view}
           refreshSignal={refreshSignal}
           onGo={go}
-          onBusyChange={setRefreshing}
+          onBusyChange={handleBusyChange}
         />
       );
     }
@@ -74,7 +80,7 @@ export function App() {
             key={`${sessionEpoch}-browse`}
             refreshSignal={refreshSignal}
             onGo={go}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       case 'checkout':
@@ -83,7 +89,7 @@ export function App() {
             key={`${sessionEpoch}-checkout`}
             refreshSignal={refreshSignal}
             onGo={go}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       case 'tasks':
@@ -91,7 +97,7 @@ export function App() {
           <TasksPage
             key={`${sessionEpoch}-tasks`}
             refreshSignal={refreshSignal}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       case 'catalog':
@@ -99,7 +105,7 @@ export function App() {
           <CatalogPage
             key={`${sessionEpoch}-catalog`}
             refreshSignal={refreshSignal}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       case 'admin':
@@ -107,7 +113,7 @@ export function App() {
           <AdminPage
             key={`${sessionEpoch}-admin`}
             refreshSignal={refreshSignal}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       case 'reports':
@@ -115,7 +121,7 @@ export function App() {
           <ReportsPage
             key={`${sessionEpoch}-reports`}
             refreshSignal={refreshSignal}
-            onBusyChange={setRefreshing}
+            onBusyChange={handleBusyChange}
           />
         );
       default:
@@ -128,7 +134,8 @@ export function App() {
       actor={actor}
       activeView={view}
       title={pageTitle}
-      refreshing={refreshing}
+      refreshing={busyCount > 0}
+      cartCount={actor.role === 'CUSTOMER' ? cartCount : 0}
       onNavigate={go}
       onRefresh={triggerRefresh}
       onLogout={logout}

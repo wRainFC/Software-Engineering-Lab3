@@ -1,3 +1,4 @@
+import type {OrderAction} from '../types/api';
 import {api} from './api';
 import {labelOf} from './format';
 import {clearActionRequestNo, getOrCreateActionRequestNo, type ActionPayload} from './idempotency';
@@ -19,8 +20,14 @@ export interface ActionDialogHandlers {
   }) => Promise<string | null>;
 }
 
-const REASON_ACTIONS = new Set(['REQUEST_CANCEL', 'DECLINE', 'REJECT', 'ABORT', 'EXCEPTION']);
-const CANCEL_CONFIRM_ACTIONS = new Set(['CANCEL', 'APPROVE']);
+const REASON_ACTIONS: ReadonlySet<OrderAction> = new Set([
+  'REQUEST_CANCEL',
+  'DECLINE',
+  'REJECT',
+  'ABORT',
+  'EXCEPTION',
+]);
+const CANCEL_CONFIRM_ACTIONS: ReadonlySet<OrderAction> = new Set(['CANCEL', 'APPROVE']);
 
 export async function executeOrderAction({
   actorId,
@@ -33,7 +40,7 @@ export async function executeOrderAction({
   actorId: number;
   orderId: number;
   version: number;
-  action: string;
+  action: OrderAction;
   extra?: {riderId?: number | null; taskId?: number | null; reason?: string};
   dialogs: ActionDialogHandlers;
 }): Promise<boolean> {

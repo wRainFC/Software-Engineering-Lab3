@@ -1,5 +1,18 @@
 export type Role = 'CUSTOMER' | 'MERCHANT' | 'RIDER' | 'ADMIN';
 
+export type RouteView =
+  | 'browse'
+  | 'checkout'
+  | 'orders'
+  | 'catalog'
+  | 'board'
+  | 'reports'
+  | 'tasks'
+  | 'dispatch'
+  | 'admin';
+
+export type OrderListView = 'orders' | 'board' | 'dispatch';
+
 export type OrderStatus =
   | 'WAITING'
   | 'ACCEPTED'
@@ -11,7 +24,31 @@ export type OrderStatus =
   | 'COMPLETED'
   | 'CANCELLED';
 
+export type OrderAction =
+  | 'CANCEL'
+  | 'REQUEST_CANCEL'
+  | 'CONFIRM'
+  | 'ACCEPT'
+  | 'REJECT'
+  | 'COOK'
+  | 'APPROVE'
+  | 'DECLINE'
+  | 'READY'
+  | 'ASSIGN'
+  | 'RESTORE'
+  | 'ABORT'
+  | 'RETRY_REFUND'
+  | 'PICK'
+  | 'DELIVER'
+  | 'EXCEPTION';
+
 export type ShopStatus = 'OPEN' | 'PAUSED' | 'CLOSED';
+
+export type RefundStatus = 'PENDING' | 'PROCESSING' | 'FAILED' | 'REFUNDED';
+
+export type CancelRequestStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'EXPIRED';
+
+export type DeliveryTaskStatus = 'ASSIGNED' | 'PICKED' | 'DELIVERED' | 'EXCEPTION' | 'REVOKED';
 
 export interface Actor {
   id: number;
@@ -39,12 +76,12 @@ export interface Dish {
   price: number;
   stock: number;
   held: number;
-  shelf: boolean | number;
+  shelf: boolean;
   version: number;
   shop_name: string;
   shop_status: ShopStatus;
   fee: number;
-  sellable: boolean | number;
+  sellable: boolean;
 }
 
 export interface CartItem {
@@ -53,7 +90,7 @@ export interface CartItem {
   name: string;
   price: number;
   stock: number;
-  shelf: boolean | number;
+  shelf: boolean;
   fee: number;
   shop_name: string;
   areas: string;
@@ -85,8 +122,8 @@ export interface OrderSummary {
   deadline: number;
   version: number;
   shop_name: string;
-  refund_status: string | null;
-  pending_cancel: boolean | number;
+  refund_status: RefundStatus | null;
+  pending_cancel: boolean;
 }
 
 export interface OrderItem {
@@ -101,7 +138,7 @@ export interface OrderItem {
 export interface CancelRequest {
   id: number;
   order_id: number;
-  status: string;
+  status: CancelRequestStatus;
   reason: string;
   reply: string | null;
   created_at: number;
@@ -110,7 +147,7 @@ export interface CancelRequest {
 
 export interface DeliveryTask {
   id: number;
-  status: string;
+  status: DeliveryTaskStatus;
   reason: string | null;
   assigned_at: number;
   picked_at: number | null;
@@ -145,7 +182,7 @@ export interface OrderDetail extends OrderSummary {
 export interface RiderTask {
   id: number;
   order_id: number;
-  status: string;
+  status: DeliveryTaskStatus;
   reason: string | null;
   assigned_at: number;
   picked_at: number | null;
@@ -163,7 +200,7 @@ export interface AdminUser {
   id: number;
   account: string;
   role: Role;
-  enabled: boolean | number;
+  enabled: boolean;
 }
 
 export interface StatisticsGroup {

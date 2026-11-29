@@ -1,13 +1,20 @@
 import {Search, ShieldOff, Store, UserPlus, Users} from 'lucide-react';
-import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useMemo, useState, type FormEvent} from 'react';
 import {PageSkeleton} from '../components/EmptyState';
 import {StatusBadge} from '../components/StatusBadge';
 import {useAuth} from '../context/AuthContext';
 import {Modal, useDialog} from '../context/DialogContext';
 import {useToast} from '../context/ToastContext';
+import {useAsyncResource} from '../hooks/useAsyncResource';
 import {api} from '../lib/api';
-import {asBool, formatMoney, ROLE_META} from '../lib/format';
+import {formatMoney, ROLE_META} from '../lib/format';
+import {normalizeAdminUser, type RawAdminUser} from '../lib/normalizers';
 import type {AdminUser, Role, Shop} from '../types/api';
+
+interface AdminPayload {
+  users: AdminUser[];
+  shops: Shop[];
+}
 
 export function AdminPage({
   refreshSignal,
@@ -20,41 +27,31 @@ export function AdminPage({
   const {notify} = useToast();
   const {prompt, confirm} = useDialog();
 
-  const [users, setUsers] = useState<AdminUser[]>([]);
-  const [shops, setShops] = useState<Shop[]>([]);
   const [roleFilter, setRoleFilter] = useState<string>('');
   const [search, setSearch] = useState('');
-  const [initialLoading, setInitialLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // Provision user modal
   const [provisionOpen, setProvisionOpen] = useState(false);
   const [newUser, setNewUser] = useState({account: '', password: '', role: 'MERCHANT'});
   const [provisioning, setProvisioning] = useState(false);
 
-  const loadData = useCallback(async () => {
-    const [u, s] = await Promise.all([api<AdminUser[]>('/admin/users'), api<Shop[]>('/shops')]);
-    setUsers(u);
-    setShops(s);
-  }, []);
+  const {data, initialLoading, reload} = useAsyncResource<AdminPayload>(
+    async (signal) => {
+      const [rawUsers, shops] = await Promise.all([
+        api<RawAdminUser[]>('/admin/users', 'GET', undefined, {signal}),
+        api<Shop[]>('/shops', 'GET', undefined, {signal}),
+      ]);
+      return {users: rawUsers.map(normalizeAdminUser), shops};
+    },
+    [refreshSignal],
+    {
+      errorMessage: '加载管理数据失败',
+      onBusyChange,
+    },
+  );
 
-  useEffect(() => {
-    let active = true;
-    onBusyChange?.(true);
-    loadData()
-      .catch((e) => {
-        if (active) notify(e instanceof Error ? e.message : '加载管理数据失败', 'error');
-      })
-      .finally(() => {
-        if (active) {
-          setInitialLoading(false);
-          onBusyChange?.(false);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadData, refreshSignal, notify, onBusyChange]);
+  const users = data?.users ?? [];
+  const shops = data?.shops ?? [];
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -67,6 +64,11 @@ export function AdminPage({
 
   const handleProvision = async (e: FormEvent) => {
     e.preventDefault();
+    const account = newUser.account.trim();
+    if (!account) {
+      notify('请输入账号名', 'warning');
+      return;
+    }
     if (newUser.password.length < 8) {
       notify('初始密码至少 8 位', 'warning');
       return;
@@ -74,14 +76,14 @@ export function AdminPage({
     setProvisioning(true);
     try {
       await api('/admin/users', 'POST', {
-        account: newUser.account.trim(),
+        account,
         password: newUser.password,
         role: newUser.role,
       });
       setProvisionOpen(false);
       setNewUser({account: '', password: '', role: 'MERCHANT'});
       notify('账号开通成功', 'success');
-      await loadData();
+      await reload();
     } catch (err) {
       notify(err instanceof Error ? err.message : '开通账号失败', 'error');
     } finally {
@@ -90,9 +92,8 @@ export function AdminPage({
   };
 
   const toggleUserAccess = async (u: AdminUser) => {
-    const enabled = asBool(u.enabled);
     let reason = '';
-    if (enabled) {
+    if (u.enabled) {
       const input = await prompt({
         title: `停用账号「${u.account}」`,
         description: '停用后该账号将立即失效，不可继续发起任何请求。',
@@ -112,9 +113,9 @@ export function AdminPage({
     }
     setBusyKey(`user-${u.id}`);
     try {
-      await api(`/admin/users/${u.id}/access`, 'POST', {enabled: !enabled, reason});
-      notify(enabled ? '已停用账号' : '已启用账号', 'success');
-      await loadData();
+      await api(`/admin/users/${u.id}/access`, 'POST', {enabled: !u.enabled, reason});
+      notify(u.enabled ? '已停用账号' : '已启用账号', 'success');
+      await reload();
     } catch (err) {
       notify(err instanceof Error ? err.message : '操作失败', 'error');
     } finally {
@@ -135,7 +136,7 @@ export function AdminPage({
     try {
       await api(`/shops/${s.id}/close`, 'POST', {reason});
       notify('店铺已强制关闭', 'warning');
-      await loadData();
+      await reload();
     } catch (err) {
       notify(err instanceof Error ? err.message : '关店失败', 'error');
     } finally {
@@ -147,7 +148,6 @@ export function AdminPage({
 
   return (
     <div className="space-y-6">
-      {/* User Accounts Governance */}
       <section className="editorial-card overflow-hidden">
         <div className="p-5 border-b border-stone-subtle flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -211,7 +211,6 @@ export function AdminPage({
             </thead>
             <tbody className="divide-y divide-stone-subtle">
               {filteredUsers.map((u) => {
-                const enabled = asBool(u.enabled);
                 const isSelf = u.id === actor?.id;
                 const meta = ROLE_META[u.role];
                 return (
@@ -227,8 +226,8 @@ export function AdminPage({
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge
-                        code={enabled ? 'OPEN' : 'CLOSED'}
-                        text={enabled ? '启用' : '已停用'}
+                        code={u.enabled ? 'OPEN' : 'CLOSED'}
+                        text={u.enabled ? '启用' : '已停用'}
                       />
                     </td>
                     <td className="px-5 py-3 text-right">
@@ -238,10 +237,10 @@ export function AdminPage({
                         <button
                           type="button"
                           disabled={busyKey === `user-${u.id}`}
-                          onClick={() => toggleUserAccess(u)}
-                          className={enabled ? 'btn-danger btn-sm' : 'btn-secondary btn-sm'}
+                          onClick={() => void toggleUserAccess(u)}
+                          className={u.enabled ? 'btn-danger btn-sm' : 'btn-secondary btn-sm'}
                         >
-                          {enabled ? '停用' : '启用'}
+                          {u.enabled ? '停用' : '启用'}
                         </button>
                       )}
                     </td>
@@ -253,7 +252,6 @@ export function AdminPage({
         </div>
       </section>
 
-      {/* Shop Governance */}
       <section className="editorial-card overflow-hidden">
         <div className="p-5 border-b border-stone-subtle flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-amberwarm-soft text-amberwarm flex items-center justify-center">
@@ -298,7 +296,7 @@ export function AdminPage({
                       <button
                         type="button"
                         disabled={busyKey === `shop-${s.id}`}
-                        onClick={() => closeShop(s)}
+                        onClick={() => void closeShop(s)}
                         className="btn-danger btn-sm"
                       >
                         <ShieldOff className="w-3.5 h-3.5" />
@@ -313,7 +311,6 @@ export function AdminPage({
         </div>
       </section>
 
-      {/* Provision Account Modal */}
       <Modal
         open={provisionOpen}
         title="开通商家或配送员账号"
