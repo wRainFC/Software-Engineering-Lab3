@@ -1,0 +1,84 @@
+# 工作流名称：速达外卖系统后端与前端持续集成流水线
+name: Delivery Project CI
+
+# 触发条件：向 main 分支推送代码或发起 Pull Request 时自动执行
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  backend-test-and-check:
+    name: Backend Unit & Integration Tests (JDK 21 + MySQL 8.4)
+    runs-on: ubuntu-latest
+
+    # 启动真实 MySQL 8.4 服务容器以支撑 8 模块全链路集成测试与 Flyway 迁移
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: delivery
+          MYSQL_USER: delivery
+          MYSQL_PASSWORD: ci_db_password
+          MYSQL_ROOT_PASSWORD: ci_root_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_password --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      # 第一步：检出代码仓库
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 第二步：配置 Eclipse Temurin JDK 21 环境并开启 Maven 依赖缓存
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # 第三步：执行全部 JUnit 5 单元测试、MySQL 8.4 集成测试、JaCoCo 覆盖率与 Checkstyle 检查
+      - name: Run Maven tests, JaCoCo coverage and Checkstyle
+        env:
+          DELIVERY_IT_MYSQL: 'true'
+          SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:3306/delivery?connectionTimeZone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+          MYSQL_PASSWORD: ci_db_password
+          DELIVERY_DEMO: 'true'
+          DELIVERY_INITIAL_PASSWORD: Lab4TestPassword!
+        run: mvn --batch-mode --no-transfer-progress clean verify
+
+      # 第四步：归档 JaCoCo 覆盖率报告产物
+      - name: Upload JaCoCo coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-coverage-report
+          path: target/site/jacoco/
+
+  frontend-typecheck-and-build:
+    name: Frontend TypeCheck & Build (Node 22)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run TypeScript typecheck and Vite build
+        working-directory: frontend
+        run: npm run build

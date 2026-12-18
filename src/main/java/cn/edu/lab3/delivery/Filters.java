@@ -24,7 +24,7 @@ class Filters {
   void range(Map<String, String> query, String low, String high, String column, boolean openEnd) {
     Long min = numeric(query.get(low));
     Long max = numeric(query.get(high));
-    Problem.check(min == null || max == null || min <= max, "筛选范围倒置");
+    Problem.check(min == null || max == null || (openEnd ? min < max : min <= max), "筛选范围倒置");
     if (min != null) {
       add(column + " >= ?", min);
     }

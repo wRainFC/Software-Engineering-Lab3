@@ -91,7 +91,7 @@ class Catalog {
     String phone = Problem.phone(input.phone());
     String areas = Problem.field(input.areas(), 500, "服务区");
     Problem.check(Arrays.stream(areas.split("[,，、]", -1)).noneMatch(String::isBlank), "服务区不能为空");
-    Problem.check(input.fee() >= 0 && ("OPEN".equals(input.status())
+    Problem.check(input.fee() >= 0 && input.fee() <= 99999 && ("OPEN".equals(input.status())
         || "PAUSED".equals(input.status())), "配送费或营业状态无效");
     String old = "";
     if (id == null) {
@@ -157,6 +157,10 @@ class Catalog {
   }
 
   static boolean covers(String areas, String region) {
-    return Arrays.stream(areas.split("[,，、]")).map(String::strip).anyMatch(region::equals);
+    if (areas == null || region == null) {
+      return false;
+    }
+    String target = region.strip();
+    return Arrays.stream(areas.split("[,，、]")).map(String::strip).anyMatch(target::equals);
   }
 }

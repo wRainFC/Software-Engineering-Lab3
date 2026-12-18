@@ -82,7 +82,10 @@ class Accounts {
 
   @PostMapping("/auth/logout")
   void logout(HttpServletRequest request) {
-    request.getSession(false).invalidate();
+    var session = request.getSession(false);
+    if (session != null) {
+      session.invalidate();
+    }
   }
 
   @GetMapping("/admin/users")

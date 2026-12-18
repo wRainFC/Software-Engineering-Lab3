@@ -27,7 +27,11 @@ class Db {
   }
 
   long number(String sql, Object... args) {
-    return jdbc.queryForObject(sql, Long.class, args);
+    Long value = jdbc.queryForObject(sql, Long.class, args);
+    if (value == null) {
+      throw Problem.missing();
+    }
+    return value;
   }
 
   int update(String sql, Object... args) {
@@ -40,7 +44,11 @@ class Db {
   }
 
   static long num(Map<String, Object> row, String key) {
-    return ((Number) row.get(key)).longValue();
+    Object value = row == null ? null : row.get(key);
+    if (!(value instanceof Number number)) {
+      throw Problem.missing();
+    }
+    return number.longValue();
   }
 
   static boolean flag(Map<String, Object> row, String key) {
